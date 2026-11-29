@@ -10,6 +10,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.regex.Pattern;
 import org.fuin.porelo.wire.Json;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -30,7 +31,7 @@ class OpenApiToolsTest {
                 }
             }
         }
-        assertThat(allowed).as("the real description's allowed reference set").hasSize(29);
+        assertThat(allowed).as("the real description's allowed reference set").hasSize(30);
         OpenApiTools.Description described = OpenApiTools.of(Json.write(fixture));
         McpSession session = new McpSession(described.tools(), (method, args) -> Map.of(), "0");
         Map<String, Object> reply =
@@ -68,7 +69,7 @@ class OpenApiToolsTest {
         assertThat(OpenApiTools.of(Json.write(fixture)).tools())
                 .as("a future marked operation")
                 .extracting(Tool::name)
-                .hasSize(30)
+                .hasSize(31)
                 .contains("future");
     }
 
@@ -106,6 +107,54 @@ class OpenApiToolsTest {
         assertThat(object(object(outline.get("properties")).get("next")).get("type"))
                 .as("the output schema admits the last page's null cursor")
                 .isEqualTo(List.of("string", "null"));
+    }
+
+    // Harm: an agent cannot read one item anew without refreshing the whole project, or the call
+    // takes a body the planner refuses, or its answer fails the client's check.
+    @Test
+    void refreshItemTakesOnlyItsPathAndAnswersTheItemWithTheRevision() throws Exception {
+        Tool refresh = tools().get("refreshItem");
+        assertThat(refresh).as("refreshItem is marked for agents").isNotNull();
+        assertThat(object(refresh.inputSchema().get("properties")))
+                .as("the project and the item, no body")
+                .containsOnlyKeys("project", "item");
+        assertThat(list(refresh.inputSchema().get("required")))
+                .as("both path parameters are required")
+                .containsExactlyInAnyOrder("project", "item");
+        Map<String, Object> output = resolve(refresh.outputSchema(), refresh.outputSchema());
+        assertThat(output.get("type")).as("one object").isEqualTo("object");
+        assertThat(list(output.get("required")))
+                .as("the revision is always answered, a story or an issue only as the item is one")
+                .contains("revision")
+                .doesNotContain("story", "issue");
+        assertThat(object(output.get("properties")))
+                .as("a story or an issue, as getStory or getIssue answer it")
+                .containsKeys("revision", "story", "issue");
+    }
+
+    // Harm: an agent's client refuses a story's id in a move before the planner can judge it.
+    @Test
+    void moveIssuesTakesAStorysIdWhereItTakesAnIssues() throws Exception {
+        Map<String, Object> input = tools().get("moveIssues").inputSchema();
+        Map<String, Object> body = member(input, input, "body");
+        Map<String, Object> moves = member(input, body, "moves");
+        Map<String, Object> issue =
+                member(input, resolve(input, object(moves.get("items"))), "issue");
+        Map<String, Object> described =
+                issue.get("allOf") instanceof List<?> all && all.size() == 1
+                        ? resolve(input, object(all.getFirst()))
+                        : issue;
+        Pattern id = Pattern.compile((String) described.get("pattern"));
+        Map<String, Object> answered =
+                object(
+                        object(Json.parseExact(PlannerDaemonTest.answer("get-story.json")))
+                                .get("story"));
+        String kept = (String) answered.get("id");
+        for (String story : List.of(kept, "porelo-project#386")) {
+            assertThat(id.matcher(story).find())
+                    .as("a story's id %s passes the item's pattern %s", story, id)
+                    .isTrue();
+        }
     }
 
     // Harm: an ambiguous or unsupported contract is accepted and calls the wrong operation.
@@ -389,6 +438,41 @@ class OpenApiToolsTest {
                         OpenApiToolsTest.class.getResourceAsStream("/openapi/planner.json"))) {
             return object(Json.parseExact(new String(in.readAllBytes(), StandardCharsets.UTF_8)));
         }
+    }
+
+    private static Map<String, Tool> tools() throws Exception {
+        Map<String, Tool> tools = new LinkedHashMap<>();
+        OpenApiTools.of(Json.write(fixture()))
+                .tools()
+                .forEach(tool -> tools.put(tool.name(), tool));
+        return tools;
+    }
+
+    private static Map<String, Object> member(
+            Map<String, Object> root, Map<String, Object> schema, String name) {
+        return resolve(root, object(object(schema.get("properties")).get(name)));
+    }
+
+    private static List<Object> list(Object value) {
+        return new ArrayList<>((List<?>) value);
+    }
+
+    private static Map<String, Object> resolve(
+            Map<String, Object> root, Map<String, Object> schema) {
+        Map<String, Object> current = schema;
+        for (int depth = 0; current.get("$ref") instanceof String ref; depth++) {
+            assertThat(depth).as("a bounded reference chain").isLessThan(32);
+            assertThat(ref).as("a reference within the tool's own schema").startsWith("#/$defs/");
+            current =
+                    object(
+                            object(root.get("$defs"))
+                                    .get(
+                                            ref.substring("#/$defs/".length())
+                                                    .replace("~1", "/")
+                                                    .replace("~0", "~")));
+            assertThat(current).as("the definition %s", ref).isNotNull();
+        }
+        return current;
     }
 
     static Map<String, Object> operation(String id) {

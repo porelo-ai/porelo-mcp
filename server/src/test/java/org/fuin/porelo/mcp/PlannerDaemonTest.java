@@ -4,11 +4,14 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.fuin.porelo.mcp.OpenApiToolsTest.object;
 
+import java.io.InputStream;
 import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import org.fuin.porelo.wire.Json;
 import org.fuin.porelo.wire.varlink.VarlinkException;
 import org.jspecify.annotations.Nullable;
@@ -268,6 +271,99 @@ class PlannerDaemonTest {
                 .as("only offered operations can be called")
                 .isInstanceOf(VarlinkException.class);
         assertThat(planner.requests).as("no request for an excluded operation").isEmpty();
+    }
+
+    // Harm: a move batch with a story beside an issue reaches the planner altered, or its per-item
+    // answer, a story's SAVED or REFUSED among them, reaches the agent changed.
+    @ParameterizedTest
+    @ValueSource(strings = {"move-story-beside-issue", "move-story-through-refused"})
+    void aStorysMoveAndItsPerItemAnswerPassThroughUnchanged(String exchange) throws Exception {
+        FakePlanner planner = new FakePlanner();
+        String answer = answer(exchange + ".json");
+        planner.answer = new Planner.Answer(200, "application/json", answer);
+        Object body = Json.parseDecimals(answer(exchange + ".request.json"));
+        Map<String, Object> reply =
+                real(planner).call("moveIssues", Map.of("project", "sample", "body", body));
+        assertThat(planner.requests)
+                .as("the real state move's REST request, the body as sent")
+                .containsExactly(
+                        new Planner.Request("POST", "/projects/sample/states", Json.write(body)));
+        assertThat(reply)
+                .as("the per-item answer as the planner gave it")
+                .isEqualTo(Json.parseDecimals(answer));
+    }
+
+    // Harm: reading one item anew sends a body, addresses another item, or loses its answer.
+    @Test
+    void oneItemIsReadAnewWithoutABodyAndItsAnswerComesBack() throws Exception {
+        FakePlanner planner = new FakePlanner();
+        // refreshItem answers as getStory does; no planner store at hand reads one item anew.
+        String answer = answer("get-story.json");
+        planner.answer = new Planner.Answer(200, "application/json", answer);
+        Map<String, Object> reply =
+                real(planner)
+                        .call(
+                                "refreshItem",
+                                Map.of("project", "sample", "item", "porelo-project#386"));
+        assertThat(planner.requests)
+                .as("the real one-item read's REST request")
+                .containsExactly(
+                        new Planner.Request(
+                                "POST",
+                                "/projects/sample/items/porelo-project%23386/refresh",
+                                null));
+        assertThat(reply)
+                .as("the item as the planner answered it")
+                .isEqualTo(Json.parseDecimals(answer));
+    }
+
+    // Harm: an agent told a store reads no single item anew is told something else, and retries
+    // or gives up on the project.
+    @Test
+    void aStoreThatReadsNoItemAnewReachesTheAgentAsNotOffered() throws Exception {
+        FakePlanner planner = new FakePlanner();
+        String problem = answer("refresh-not-offered.json");
+        planner.answer = new Planner.Answer(501, "application/problem+json", problem);
+        assertThatThrownBy(
+                        () ->
+                                real(planner)
+                                        .call(
+                                                "refreshItem",
+                                                Map.of(
+                                                        "project",
+                                                        "sample",
+                                                        "item",
+                                                        "porelo-project#386")))
+                .as("the planner's refusal, unchanged")
+                .isInstanceOfSatisfying(
+                        VarlinkException.class,
+                        error -> {
+                            assertThat(error.getErrorName())
+                                    .as("the refusal's name")
+                                    .isEqualTo("NotOffered");
+                            assertThat(error.getParameters())
+                                    .as("its status and every parameter")
+                                    .isEqualTo(
+                                            Map.of(
+                                                    "status",
+                                                    501,
+                                                    "body",
+                                                    Json.parseDecimals(problem)));
+                        });
+    }
+
+    /** What the planner was sent or answered, as a test resource. */
+    static String answer(String name) throws Exception {
+        try (InputStream in =
+                Objects.requireNonNull(
+                        PlannerDaemonTest.class.getResourceAsStream("/planner-answers/" + name),
+                        name)) {
+            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        }
+    }
+
+    private static PlannerDaemon real(FakePlanner planner) throws Exception {
+        return new PlannerDaemon(planner, OpenApiTools.of(Json.write(OpenApiToolsTest.fixture())));
     }
 
     private static void invalid(PlannerDaemon daemon, Map<String, Object> args, String argument) {

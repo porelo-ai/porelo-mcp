@@ -1,0 +1,1 @@
+{"detail":"This planner reads no single item anew; refreshProject reads the project whole.","instance":"/","status":501,"title":"NotOffered","type":"urn:porelo-planner:NotOffered","parameters":{"project":"sample"}}

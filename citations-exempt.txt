@@ -1,0 +1,7 @@
+# The planner's own answers and the calls that produced them, taken from its mock board: they name that board's
+# made-up stories and issues, whose ids have an issue number's shape.
+server/src/test/resources/planner-answers/get-story.json
+server/src/test/resources/planner-answers/move-story-beside-issue.json
+server/src/test/resources/planner-answers/move-story-beside-issue.request.json
+server/src/test/resources/planner-answers/move-story-through-refused.json
+server/src/test/resources/planner-answers/move-story-through-refused.request.json
