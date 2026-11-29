@@ -1,25 +1,24 @@
 # Porelo MCP
 
-`porelo-mcp` lets an AI agent work with Porelo. It speaks MCP, the Model Context Protocol, the common way in which
-an AI coding agent such as Claude Code or Codex calls tools outside itself. Each thing Porelo lets an agent do, such
-as listing tasks, starting one or reading its log, is one such tool.
-
-For example, you ask the agent in your terminal "which of my tasks are still running, and what does the last one's
-log say?" The agent calls the tools `List` and `Tail`, and Porelo answers. The agent never reads Porelo's files or
-types `porelo` commands for it; it can do only what Porelo offers to agents, and every answer and every refusal is
-Porelo's own.
+`porelo-mcp` gives an AI coding agent such as Claude Code or Codex Porelo's tools, over MCP, the Model Context
+Protocol through which an agent calls tools outside itself.
 
 ## What it does
 
-- **On your own computer**, it gives the agent you run yourself the tools of your Porelo, with your own rights:
-  - `porelo-mcp tasks`: your tasks: list, start, stop and watch them, and read their logs.
-  - `porelo-mcp planner`: the board of the Porelo planner, while the Porelo window runs it: list and read stories
-    and issues, move them, change their fields and texts.
-- **For a Porelo task**, the part of Porelo that runs on your computer, `porelod`, starts one `porelo-mcp` for the task
-  itself, when the project file allows it. The agent inside the task then reaches Porelo's tools through it; a
-  coordinating task, for example, starts, follows and stops the tasks it needs. What such a task may call is set in
-  the project's signed project file and decided by `porelod`, never by `porelo-mcp`. Nothing has to be installed or
-  set up for this beyond the package.
+- **Your tasks, with your own rights**: `porelo-mcp tasks` lets the agent you run yourself list, start, stop and
+  watch your tasks and read their logs.
+- **The planner's board**: `porelo-mcp planner` lets it list and read stories and issues, move them and change
+  their fields and texts, while the Porelo window runs the planner.
+- **Tools inside a Porelo task**: `porelod`, the part of Porelo that runs on your computer, starts one `porelo-mcp`
+  for a task when the project file allows it, so a coordinating task can start, follow and stop the tasks it needs.
+  Nothing has to be set up for this beyond the package.
+- **Porelo decides**: the agent can do only what Porelo offers to agents, and every answer and every refusal is
+  Porelo's own. What a task may call is set in the project's signed project file and decided by `porelod`, never by
+  `porelo-mcp`.
+- **No files, no commands**: the agent never reads Porelo's files or types `porelo` commands.
+
+For example, you ask the agent in your terminal "which of my tasks are still running, and what does the last one's
+log say?" The agent calls the tools `List` and `Tail`, and Porelo answers.
 
 ## How it is installed
 
@@ -53,4 +52,4 @@ Porelo's own.
 - **How `porelod` starts and binds it**, its tools, refusals, streams and exit codes:
   [How the daemon starts porelo-mcp](binding.md).
 - **Why it is built as it is**: [Decisions](decisions.md). **Building it from source**:
-  [the repository's README](../README.md#building).
+  [Building porelo-mcp](building.md).

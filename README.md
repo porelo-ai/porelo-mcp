@@ -4,37 +4,29 @@
 
 > **Crazy chicken - just hatched.** Interfaces, formats and even the purpose may change any day. Use it only to try ideas, never to build on.
 
-Porelo's daemon contract offered as MCP tools. Every method of the daemon's `org.fuin.porelo.Tasks1` interface marked
-for agents becomes a tool, generated from the interface the daemon describes, so a method added and marked there arrives
-as a tool without hand work.
-It holds no rule of its own: every answer and every refusal is the daemon's.
+`porelo-mcp` gives an AI coding agent such as Claude Code or Codex Porelo's tools, over MCP.
+
+- **Your tasks**: list, start, stop and watch them, and read their logs (`porelo-mcp tasks`).
+- **The planner's board**: read and move stories and issues, change their fields and texts (`porelo-mcp planner`).
+- **Porelo decides**: every answer and every refusal is Porelo's own.
+
+For example, you ask the agent "which of my tasks are still running, and what does the last one's log say?"; it calls
+the tools `List` and `Tail`, and Porelo answers. What it does: [Porelo MCP](doc/index.md).
+
+## How it is installed
+
+From the same package repositories as Porelo, as the `.deb` or `.rpm` package `porelo-mcp`, then added to the agent as
+the MCP server command `porelo-mcp tasks` or `porelo-mcp planner`: [How it is installed](doc/index.md#how-it-is-installed).
+
+## A short technical overview
+
+Every method of the daemon's `org.fuin.porelo.Tasks1` interface marked for agents becomes a tool, generated from the
+interface the daemon describes, so a method added and marked there arrives as a tool without hand work.
 
 - [server](server/README.md) - the `porelo-mcp` program.
 - [How the daemon starts and binds it for a task](doc/binding.md).
-
-## Building
-
-```
-./mvnw -B -s settings.xml verify
-```
-
-JDK 25, the pinned GraalVM. See [AGENTS.md](AGENTS.md) for the conventions.
-
-The native executable and its packages, with `rpm` and zlib's headers installed:
-
-```
-./mvnw -B -s settings.xml -Pnative verify
-```
-
-This leaves `server/target/porelo-mcp` and, beside it, the DEB and the RPM. Their integration tests run the executable
-unpacked from each package and fail when it asks for a CPU feature beyond x86-64. porelo-release's `check-linkage`
-fails the build when the executable links a library, or a symbol version, the packages do not declare, and
-`check-package-version` when either package's version is not the project's.
+- [Building it from source](doc/building.md).
 
 ## License
 
 GPL-3.0-or-later, see [LICENSE](LICENSE).
-
-The license and notice texts of everything compiled into the native executable, the GraalVM runtime included, ship in
-both packages as `THIRD-PARTY-NOTICES`: in the DEB under `/usr/share/doc/porelo-mcp/`, named in its `copyright`, and in
-the RPM as a `%license` file under `/usr/share/licenses/porelo-mcp/`.
