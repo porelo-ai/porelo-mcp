@@ -16,6 +16,8 @@ Protocol through which an agent calls tools outside itself.
   Porelo's own. What a task may call is set in the project's signed project file and decided by `porelod`, never by
   `porelo-mcp`.
 - **No files, no commands**: the agent never reads Porelo's files or types `porelo` commands.
+- **[Porelo MCP](porelo-mcp.md)**: controlling tasks on your computer and inside a Porelo task.
+- **[Planner MCP](planner-mcp.md)**: reading and updating the planner's board.
 
 For example, you ask the agent in your terminal "which of my tasks are still running, and what does the last one's
 log say?" The agent calls the tools `List` and `Tail`, and Porelo answers.

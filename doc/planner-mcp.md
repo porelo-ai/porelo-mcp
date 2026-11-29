@@ -1,0 +1,311 @@
+# Planner MCP
+
+`porelo-mcp planner` lets your AI coding agent read and update your project's planning board over MCP while the Porelo
+window runs the planner.
+
+- **Stories and issues**: list, search, and read stories, issues, and their structured text parts without editing Git
+  files by hand.
+- **Safe edits**: write issue texts, fields, blockers, and state moves with version checks so concurrent changes are
+  not overwritten.
+- **Workflow rules**: inspect workflow states, list story rule breaches, and preview or save warning corrections.
+- **On your computer only**: `porelo-mcp planner` talks directly to your running planner over local HTTP and is never
+  offered inside a Porelo task.
+
+## How to add it
+
+1. Install the `porelo-mcp` package (see [How it is installed](index.md#how-it-is-installed)).
+2. Open the Porelo window so the planner is running for your project.
+3. Add it to your agent. In Claude Code:
+
+   ```sh
+   claude mcp add porelo-planner -- porelo-mcp planner
+   ```
+
+   In another MCP client, add a server with the command `porelo-mcp` and the argument `planner`.
+
+`porelo-mcp planner` locates the running planner from its local address file and verifies it before every call.
+
+In detail: [The person's planner](binding.md#the-persons-planner)
+
+## You want to see what is on the board
+
+You ask your agent: "Show me the board outline for project `example` and find any items mentioning retry."
+
+The agent calls `getOutline`:
+
+```json
+{
+  "project": "example"
+}
+```
+
+The planner returns the stories and standalone issues in short form:
+
+```json
+{
+  "revision": "rev-12",
+  "stories": [
+    {
+      "id": "ST1",
+      "title": "Reliable background jobs",
+      "state": "In Progress",
+      "priority": "High",
+      "issues": [
+        {
+          "id": "EX1",
+          "title": "Add retry backoff to worker",
+          "state": "Backlog",
+          "size": null,
+          "priority": "High"
+        }
+      ]
+    }
+  ],
+  "issues": [],
+  "next": null
+}
+```
+
+The agent then calls `searchItems`:
+
+```json
+{
+  "project": "example",
+  "words": "retry"
+}
+```
+
+The planner returns the matching items and where the word appeared:
+
+```json
+{
+  "revision": "rev-12",
+  "matches": [
+    {
+      "id": "EX1",
+      "kind": "ISSUE",
+      "title": "Add retry backoff to worker",
+      "state": "Backlog",
+      "found": ["title"]
+    }
+  ],
+  "more": false,
+  "next": null
+}
+```
+
+## You want your agent to read an issue and write its analysis to the board
+
+Every edit carries a `seen` map with the item version the agent read, so the planner refuses the save if someone
+changed the issue meanwhile. You ask your agent: "Read issue `EX1` in project `example`, write an implementation plan
+into it, set its size to `M`, and move it to `Analyzed`."
+
+The agent calls `getIssue`:
+
+```json
+{
+  "project": "example",
+  "issue": "EX1"
+}
+```
+
+The planner returns the issue, including its current `version` and text:
+
+```json
+{
+  "revision": "rev-12",
+  "issue": {
+    "id": "EX1",
+    "version": "4e07408562bedb8b60ce05c1decfe3ad16b72230",
+    "repository": "app",
+    "title": "Add retry backoff to worker",
+    "state": "Backlog",
+    "size": null,
+    "priority": "High",
+    "text": "Retries currently run immediately and overload the queue."
+  }
+}
+```
+
+The agent writes its plan with `setIssueText`, passing the version it saw in `seen`:
+
+```json
+{
+  "project": "example",
+  "issue": "EX1",
+  "body": {
+    "plan": "1. Add exponential backoff with jitter.\n2. Cap retries at 5 attempts.",
+    "seen": {
+      "EX1": "4e07408562bedb8b60ce05c1decfe3ad16b72230"
+    }
+  }
+}
+```
+
+The planner saves the edit and returns the new item version:
+
+```json
+{
+  "revision": "rev-13",
+  "versions": {
+    "EX1": "6b86b273ff34fce19d6b804eff5a3f5747ada4ea"
+  }
+}
+```
+
+The agent uses that new version in `setIssueFields` to set the size and estimate:
+
+```json
+{
+  "project": "example",
+  "issue": "EX1",
+  "body": {
+    "size": "M",
+    "estimateMinutes": 45,
+    "seen": {
+      "EX1": "6b86b273ff34fce19d6b804eff5a3f5747ada4ea"
+    }
+  }
+}
+```
+
+The planner saves the fields and returns the updated version:
+
+```json
+{
+  "revision": "rev-14",
+  "versions": {
+    "EX1": "d4735e3a265e16eee03f59718b9b5d03019c07d8"
+  }
+}
+```
+
+The agent then calls `moveIssues` to move the issue to `Analyzed`:
+
+```json
+{
+  "project": "example",
+  "body": {
+    "moves": [
+      {
+        "issue": "EX1",
+        "to": "Analyzed"
+      }
+    ]
+  }
+}
+```
+
+The planner saves the move and returns the outcome for each issue in the batch:
+
+```json
+{
+  "revision": "rev-15",
+  "results": [
+    {
+      "item": "EX1",
+      "outcome": "SAVED",
+      "state": "Analyzed",
+      "version": "e7f6c011776e8db7cd330b54174fd76f7d0216b6"
+    }
+  ],
+  "versions": {
+    "EX1": "e7f6c011776e8db7cd330b54174fd76f7d0216b6"
+  }
+}
+```
+
+## You want to add a new issue and check board rules
+
+You ask your agent: "Create an issue in project `example` for repository `app` to log failed retries, then check if any
+story rules are broken."
+
+The agent calls `createIssue`:
+
+```json
+{
+  "project": "example",
+  "body": {
+    "repository": "app",
+    "title": "Log exhausted retry attempts",
+    "mustBeTrue": "A warning line is written when all retries fail.",
+    "size": "S",
+    "seen": {}
+  }
+}
+```
+
+The planner saves the new issue and returns its id and version:
+
+```json
+{
+  "id": "EX2",
+  "revision": "rev-16",
+  "versions": {
+    "EX2": "7902699be42c8a8e46fbbb4501726517e86b22c5"
+  }
+}
+```
+
+The agent then calls `listBreaches`:
+
+```json
+{
+  "project": "example"
+}
+```
+
+The planner reports the new issue is not assigned to a story yet:
+
+```json
+{
+  "revision": "rev-16",
+  "breaches": [
+    {
+      "rule": "IssueInNoStory",
+      "story": null,
+      "issues": ["EX2"],
+      "words": "EX2 is not in any story."
+    }
+  ]
+}
+```
+
+## Its tools
+
+Every planner operation marked for agents becomes a tool named by its operation id, with path and query parameters at
+the top level and any request body under `body`.
+
+In detail: [The person's planner's operations](binding.md#the-persons-planners-operations)
+
+| Tool | What it does |
+|---|---|
+| `getWorkflow` | Read the project's workflow states, phases, work rules, and board faults. |
+| `refreshProject` | Read the project's repositories now instead of waiting for the next poll. |
+| `listStories` | List a page of stories and their issues without descriptions. |
+| `createStory` | Create a story with new issues or from existing board issues. |
+| `getStory` | Read one story with its description and issues. |
+| `listStoryIssues` | List the issues belonging to one story. |
+| `setStoryIssues` | Replace and reorder a story's issue list. |
+| `setStoryText` | Update a story's title, text parts, and topic labels. |
+| `proposeStoryWork` | Propose tasks and defaults for a story without starting work. |
+| `getStoryWork` | Read the current work run and valid offers for a story. |
+| `getIssue` | Read one issue with its text, sub-issues, and fields. |
+| `setWorker` | Set who works on an issue. |
+| `setIssueFields` | Update an issue's size, estimate, priority, and rank. |
+| `setBlockedBy` | Set the list of issues blocking an issue. |
+| `setIssueText` | Update an issue's title, named text parts, and topic labels. |
+| `comment` | Post a comment on an issue. |
+| `setPriority` | Set a story's priority. |
+| `previewCorrection` | Preview what a warning's correction would change without saving. |
+| `saveCorrection` | Save a previewed warning correction after confirmation. |
+| `listIssues` | List board issues that do not belong to any story. |
+| `createIssue` | Create a new issue in a project repository. |
+| `addUnlistedIssue` | Add an existing unlisted open issue to the project board. |
+| `getOutline` | Read a compact outline of stories and standalone issues on the board. |
+| `getIssueParts` | Read one issue with its text split into editable parts. |
+| `listBreaches` | List current breaches of the board's story rules. |
+| `searchItems` | Find stories and issues whose title or text contains all given words. |
+| `moveIssues` | Move multiple issues to target states, saving every move the rules allow. |
+| `applyBoardChange` | Create new issues and update existing ones in one batch call. |
+| `setFieldsOfMany` | Update priority, size, and story across multiple issues and stories at once. |

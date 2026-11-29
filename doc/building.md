@@ -4,7 +4,8 @@
 ./mvnw -B -s settings.xml verify
 ```
 
-JDK 25, the pinned GraalVM. See [AGENTS.md](../AGENTS.md) for the conventions.
+JDK 25, the pinned GraalVM. See [AGENTS.md](https://github.com/porelo-ai/porelo-mcp/blob/main/AGENTS.md) for the
+conventions.
 
 The native executable and its packages, with `rpm` and zlib's headers installed:
 

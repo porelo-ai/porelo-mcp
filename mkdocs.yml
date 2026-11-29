@@ -1,0 +1,13 @@
+# The order of porelo-mcp's pages: the site at https://porelo-ai.github.io takes this nav as porelo-mcp's section,
+# and it is built there, not here. `mkdocs build --strict` here checks the pages and their links before a push.
+site_name: Porelo MCP
+docs_dir: doc
+theme: readthedocs
+strict: true
+nav:
+    - Start here: index.md
+    - Porelo MCP: porelo-mcp.md
+    - Planner MCP: planner-mcp.md
+    - How the daemon starts porelo-mcp: binding.md
+    - Building porelo-mcp: building.md
+    - Decisions: decisions.md
