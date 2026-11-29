@@ -222,8 +222,9 @@ client may use either.
   `body`; its schemas come from the description, every `$ref` resolved into the tool's own `$defs`. Its output schema
   is the lowest 2xx answer's JSON schema.
 - A call fills the path, each argument percent-encoded as one segment (an empty one, `.` and `..` are refused), adds the
-  query in the declared order and sends `body` as JSON, signed as above. An argument that cannot be sent is refused as
-  `InvalidArgument` before anything is sent.
+  query in the declared order and sends `body` as JSON, signed as above. An argument that cannot be sent, or one the
+  description requires and the call leaves out (a path parameter, a query parameter marked required, a required
+  `body`), is refused as `InvalidArgument` naming it, before anything is sent.
 - A 2xx answer's body is the result, an object as it came, any other JSON value or text under `result`.
 - Any other status is a tool error named by the problem body's `title` (or `HttpStatus<code>`), with
   `{"status": <code>, "body": <the body>}` as it came.

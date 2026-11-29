@@ -1,0 +1,2 @@
+title: 'A planner tool''s call that leaves out an argument the planner''s description requires - a required query parameter or a required body - is refused as InvalidArgument naming it, before anything is sent to the planner, as a missing path argument already was.'
+type: fixed

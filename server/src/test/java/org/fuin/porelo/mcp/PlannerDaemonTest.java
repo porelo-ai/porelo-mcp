@@ -261,6 +261,67 @@ class PlannerDaemonTest {
         assertThat(planner.requests).as("no refused arguments reach the planner").isEmpty();
     }
 
+    // Harm: a call missing an argument the planner requires is sent anyway, so the agent learns of
+    // its own mistake only from a refusal the planner words for the window, or the planner acts on
+    // a call that is not the one described.
+    @Test
+    void aMissingRequiredQueryArgumentOrBodyIsRefusedBeforeSending() throws Exception {
+        FakePlanner planner = new FakePlanner();
+        PlannerDaemon daemon = real(planner);
+        assertThatThrownBy(() -> daemon.call("listIssues", Map.of("project", "sample")))
+                .as("listIssues without its required story filter")
+                .isInstanceOfSatisfying(
+                        VarlinkException.class,
+                        error -> {
+                            assertThat(error.getErrorName())
+                                    .as("a local argument refusal")
+                                    .isEqualTo("InvalidArgument");
+                            assertThat(error.getParameters())
+                                    .as("the missing argument named")
+                                    .containsEntry("argument", "story")
+                                    .containsKey("why");
+                        });
+        assertThatThrownBy(
+                        () ->
+                                daemon.call(
+                                        "setStoryText",
+                                        Map.of("project", "sample", "story", "porelo-project#386")))
+                .as("setStoryText without its required body")
+                .isInstanceOfSatisfying(
+                        VarlinkException.class,
+                        error -> {
+                            assertThat(error.getErrorName())
+                                    .as("a local argument refusal")
+                                    .isEqualTo("InvalidArgument");
+                            assertThat(error.getParameters())
+                                    .as("the missing body named")
+                                    .containsEntry("argument", "body")
+                                    .containsKey("why");
+                        });
+        Map<String, Object> nullStory = new LinkedHashMap<>();
+        nullStory.put("project", "sample");
+        nullStory.put("story", null);
+        assertThatThrownBy(() -> daemon.call("listIssues", nullStory))
+                .as("a required query argument given as null")
+                .isInstanceOfSatisfying(
+                        VarlinkException.class,
+                        error ->
+                                assertThat(error.getParameters())
+                                        .as("the null argument named")
+                                        .containsEntry("argument", "story"));
+        assertThat(planner.requests).as("nothing reaches the planner").isEmpty();
+    }
+
+    // Harm: refusing a missing argument also refuses one the planner leaves optional.
+    @Test
+    void anOptionalQueryArgumentLeftOutIsStillSent() throws Exception {
+        FakePlanner planner = new FakePlanner();
+        real(planner).call("getOutline", Map.of("project", "sample"));
+        assertThat(planner.requests)
+                .as("the outline read without any filter")
+                .containsExactly(new Planner.Request("GET", "/projects/sample/outline", null));
+    }
+
     // Harm: callers bypass x-mcp by directly dispatching an excluded operation.
     @Test
     void anExcludedOperationCannotBeDispatched() throws Exception {

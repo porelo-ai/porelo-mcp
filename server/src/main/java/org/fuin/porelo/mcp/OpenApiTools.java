@@ -52,17 +52,23 @@ final class OpenApiTools {
         }
     }
 
-    /** The routing information of one offered operation. */
+    /**
+     * The routing information of one offered operation, with the arguments its description
+     * requires: every path parameter, each query parameter marked required, and the body when its
+     * requestBody is required.
+     */
     record Operation(
             String id,
             String method,
             String path,
             List<String> pathArguments,
             List<String> queryArguments,
-            boolean body) {
+            boolean body,
+            List<String> requiredArguments) {
         Operation {
             pathArguments = List.copyOf(pathArguments);
             queryArguments = List.copyOf(queryArguments);
+            requiredArguments = List.copyOf(requiredArguments);
         }
     }
 
@@ -194,7 +200,8 @@ final class OpenApiTools {
                         path,
                         paths,
                         queries,
-                        bodySchema != null));
+                        bodySchema != null,
+                        required));
         final List<String> words = new ArrayList<>();
         for (final String field : List.of("summary", "description")) {
             if (operation.get(field) instanceof String value && !value.isBlank()) {

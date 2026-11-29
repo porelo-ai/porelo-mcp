@@ -83,11 +83,13 @@ final class PlannerDaemon implements Daemon {
                 throw invalid(name, "Unknown argument");
             }
         }
+        for (final String name : operation.requiredArguments()) {
+            if (!arguments.containsKey(name)) {
+                throw invalid(name, "Missing required argument");
+            }
+        }
         String path = operation.path();
         for (final String name : operation.pathArguments()) {
-            if (!arguments.containsKey(name)) {
-                throw invalid(name, "Missing path argument");
-            }
             final String segment = scalar(name, arguments.get(name));
             if (segment.isEmpty() || segment.equals(".") || segment.equals("..")) {
                 // Such a segment would send the call to another path than the operation's.
