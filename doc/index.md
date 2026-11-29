@@ -51,5 +51,5 @@ log say?" The agent calls the tools `List` and `Tail`, and Porelo answers.
   computer it speaks over standard input and output.
 - **How `porelod` starts and binds it**, its tools, refusals, streams and exit codes:
   [How the daemon starts porelo-mcp](binding.md).
-- **Why it is built as it is**: [Decisions](decisions.md). **Building it from source**:
+- **Why it is built as it is**: [Decisions](https://github.com/porelo-ai/porelo-mcp/blob/main/doc/decisions.md). **Building it from source**:
   [Building porelo-mcp](building.md).

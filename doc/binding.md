@@ -14,12 +14,12 @@ by `porelod` alone; `porelo-mcp` passes every answer and refusal on as it came.
 - `<dir>` is `$XDG_RUNTIME_DIR/porelo/mcp`, made by `porelod` with mode `0700`. `porelod` removes a stale socket of the
   task before a start or a resume.
 - `--task` only names the process in its log and in `task status`. It is never sent to the daemon and carries no right.
-- `--limits` is the limits line of porelo's `doc/limits.md`, read by `LimitFactors` of `porelo-wire`. Each
-  connection's deadline is 30 seconds times `services`, for the client to send its request and, apart, to take its
-  answer; it never runs while the daemon works on a call, which only the daemon bounds. No other time limit here
-  follows a factor. Without the option all four are 1.0. A refused line exits 64 with `porelo-mcp: --limits: <what is
-  wrong>` on standard error before anything else is done; the option without a value, or given twice, is a wrong
-  argument and exits 2.
+- `--limits` is the limits line of porelo's `doc/limits.md`, read by `LimitFactors` of `porelo-wire`:
+  - Each connection's deadline is 30 seconds times `services`, for the client to send its request and, apart, to
+    take its answer. It never runs while the daemon works on a call, which only the daemon bounds.
+  - No other time limit here follows a factor. Without the option all four are 1.0.
+  - A refused line exits 64 with `porelo-mcp: --limits: <what is wrong>` on standard error before anything else is
+    done. The option without a value, or given twice, is a wrong argument and exits 2.
 - The start goes in this order, and nothing of a later step happens when an earlier one failed:
   1. the arguments are read;
   2. the token is read from standard input;
@@ -66,19 +66,23 @@ by `porelod` alone; `porelo-mcp` passes every answer and refusal on as it came.
   interface, such as `List` for `org.fuin.porelo.Tasks1.List`. Its input and output schemas come from the Varlink
   types, its description from the method's comment without the marker.
 - The marker is the last line of the comment directly above `method Name(`: exactly `# x-mcp: true`, or
-  `# x-mcp: false <reason>` with a reason of 1 to 200 characters; the word stands nowhere else in that comment. A method
-  marked false is no tool and is left out without a word; one with no marker or a malformed one is no tool either and
-  is named on standard error, so a fault in the contract opens nothing. The tools are read once per process; when the allowed set changes, `porelod` restarts it.
+  `# x-mcp: false <reason>` with a reason of 1 to 200 characters; the word stands nowhere else in that comment.
+  - A method marked false is no tool and is left out without a word.
+  - A method with no marker or a malformed one is no tool either and is named on standard error, so a fault in the
+    contract opens nothing.
+  - The tools are read once per process; when the allowed set changes, `porelod` restarts it.
 - The arguments of a call go to the daemon unchanged; `porelo-mcp` does not check them against the schema, so a
   parameter the daemon refuses comes back as the daemon's own `org.varlink.service.InvalidParameter`.
 - A Varlink error reaches the agent as an MCP tool result with `isError: true`. Its structured content is
   `{"error": "<the error's full name>", "parameters": {<the error's parameters as they came>}}`, and its text holds the
   same.
-- A reply's structured content is the reply as it came, and its text is the same as JSON. A reply that carries the run's
-  `result` as a string, as `Start`'s last one does, gets two texts instead: first the result, after a line saying it is
-  no answer when `resultKind` is `LAST_LINES` (or naming a kind this build does not know), and before a line saying it
-  was cut when `resultCut` is true; then the rest of the reply as JSON, without those three fields. The field decides,
-  not the method, so `porelo-mcp` keeps no list of methods.
+- A reply's structured content is the reply as it came, and its text is the same as JSON.
+- A reply that carries the run's `result` as a string, as `Start`'s last one does, gets two texts instead:
+  1. the result, after a line saying it is no answer when `resultKind` is `LAST_LINES` (or naming a kind this build
+     does not know), and before a line saying it was cut when `resultCut` is true;
+  2. the rest of the reply as JSON, without those three fields.
+
+  The field decides, not the method, so `porelo-mcp` keeps no list of methods.
 - A name that is no tool is a JSON-RPC error (`-32602`). A call the daemon cannot be reached for, because its socket is
   gone or the connection broke, is a JSON-RPC error (`-32603`) naming the socket; the process does not exit for it.
 - A call without a progress token, or from a client that takes no event stream, is made without `more: true`. A method
@@ -105,12 +109,15 @@ client may use either.
   - A notification need not name its version; one that names a version not spoken changes nothing, so its cancel
     cancels no call.
 - **Over a task's socket**, a request is of `2026-07-28` when its body is, or it carries `Mcp-Method`, `Mcp-Name`, or
-  `MCP-Protocol-Version: 2026-07-28`. It must then carry `MCP-Protocol-Version` and `Mcp-Method` as its body says, a
-  request's `_meta` the same version, and `Mcp-Name` exactly on `tools/call`, as the tool's name. A header that is
-  missing or says otherwise, or a body that is no JSON object, gets `400` with `-32020` before the request is served. A
-  notification is taken with `202` without its version in `_meta`, and refused with `400` and `-32022` for a version
-  not spoken. A request the session refuses as such (`-32700`, `-32600`, `-32602`, `-32022`) gets `400` too. None of
-  these headers may appear twice. A request of the first era with an `MCP-Protocol-Version` neither era has gets `400`.
+  `MCP-Protocol-Version: 2026-07-28`.
+  - It must then carry `MCP-Protocol-Version` and `Mcp-Method` as its body says, a request's `_meta` the same
+    version, and `Mcp-Name` exactly on `tools/call`, as the tool's name. None of these headers may appear twice.
+  - A header that is missing or says otherwise, or a body that is no JSON object, gets `400` with `-32020` before the
+    request is served.
+  - A notification is taken with `202` without its version in `_meta`, and refused with `400` and `-32022` for a
+    version not spoken.
+  - A request the session refuses as such (`-32700`, `-32600`, `-32602`, `-32022`) gets `400` too.
+  - A request of the first era with an `MCP-Protocol-Version` neither era has gets `400`.
 
 ## Ready and exit
 
@@ -150,10 +157,11 @@ client may use either.
 - Without a progress token a call is answered once, as the daemon answers a call without `more`. A method that answers
   once gives one reply to `more` too.
 - A call answered once is cancelled as a stream is: by `notifications/cancelled` naming it, and over a task's socket by
-  its client closing the connection. `porelo-mcp` then closes its daemon connection and frees its place. Over stdio it
-  runs beside the next messages, so its answer may come after theirs; the end of standard input ends every stream but
-  waits for the answers of the calls answered once. A cancelled call of `porelo-mcp planner` gets no answer, while its
-  request to the planner runs on within the planner request's own limit.
+  its client closing the connection. `porelo-mcp` then closes its daemon connection and frees its place.
+  - Over stdio it runs beside the next messages, so its answer may come after theirs. The end of standard input ends
+    every stream but waits for the answers of the calls answered once.
+  - A cancelled call of `porelo-mcp planner` gets no answer, while its request to the planner runs on within the
+    planner request's own limit.
 - A stream that sends only on a change, such as `Watch`, ends only when the client sends `notifications/cancelled` for
   its request. `porelo-mcp` then closes that daemon connection and sends no answer, as MCP has it. What the stream sent
   is in its progress notifications.
@@ -161,15 +169,19 @@ client may use either.
   per request id; one more, or a second one under an id still running, is refused at once with JSON-RPC error
   `-32600`. When standard output fails, every call ends.
 - Over a task's socket such a call is answered `200` with `Content-Type: text/event-stream` and
-  `Transfer-Encoding: chunked` as soon as the stream starts: each message, the progress and then the result, one
-  `data:` line and an empty line in a chunk of its own, and the stream's end the last chunk, after which the connection
-  closes. A stream cancelled, or whose client is gone, ends without the last chunk. The connection's deadline bounds
-  the request, the taking of a single answer and of the last chunk, not a stream. A client that closes the
-  connection - or only its sending half, which MCP clients do not do - has cancelled the stream;
-  `notifications/cancelled` on another connection cancels it by its request id, and closes its connection, so a write
-  the client no longer reads is let go. A cancel that comes a moment, up to 10 seconds, before the call it names ends
-  that call as it starts. The bound of 64 and one stream per id hold for the whole socket. A client whose `Accept`
-  takes no `text/event-stream` (its media range in any case, without `q=0`) gets one answer, as without a token.
+  `Transfer-Encoding: chunked` as soon as the stream starts:
+  - Each message, the progress and then the result, is one `data:` line and an empty line in a chunk of its own. The
+    stream's end is the last chunk, after which the connection closes.
+  - A stream cancelled, or whose client is gone, ends without the last chunk.
+  - The connection's deadline bounds the request, the taking of a single answer and of the last chunk, not a stream.
+  - A client that closes the connection - or only its sending half, which MCP clients do not do - has cancelled the
+    stream.
+  - `notifications/cancelled` on another connection cancels it by its request id, and closes its connection, so a
+    write the client no longer reads is let go. A cancel that comes a moment, up to 10 seconds, before the call it
+    names ends that call as it starts.
+  - The bound of 64 and one stream per id hold for the whole socket.
+  - A client whose `Accept` takes no `text/event-stream` (its media range in any case, without `q=0`) gets one
+    answer, as without a token.
 
 ## The person's planner
 
@@ -177,11 +189,14 @@ client may use either.
 `planner.yaml`); nothing of it passes through `porelod`.
 
 - **The address.** It reads `porelo-planner/planner.json` in the account's runtime directory (`XDG_RUNTIME_DIR`, or
-  `/run/user/<uid>` when unset) under the window's checks: every directory above the runtime directory is root's or
-  this account's and, when others may write it, sticky; the runtime directory, `porelo-planner` and `planner.json` are
-  this account's, no symbolic link, and closed to group and others; the file is at most 4096 bytes of JSON with a
-  `port` of 1 to 65535 and a `token`. It never takes the planner's lock: a file a dead planner left is found out by its
-  proof. A missing file means no planner runs; anything else is refused by name.
+  `/run/user/<uid>` when unset) under the window's checks:
+  - every directory above the runtime directory is root's or this account's and, when others may write it, sticky;
+  - the runtime directory, `porelo-planner` and `planner.json` are this account's, no symbolic link, and closed to
+    group and others;
+  - the file is at most 4096 bytes of JSON with a `port` of 1 to 65535 and a `token`.
+
+  It never takes the planner's lock: a file a dead planner left is found out by its proof. A missing file means no
+  planner runs; anything else is refused by name.
 - **The token** is held in memory for one call, read anew from the file each time, and never sent, logged or written.
 - **The proof.** Before every request it asks `POST /proof` with 32 random bytes and sends nothing more unless the
   answer is the one HMAC of the token over the port and those bytes: a planner that ended leaves its port to whoever
@@ -189,8 +204,13 @@ client may use either.
 - **Each request** goes to `127.0.0.1` on HTTP/1.1, through no proxy and following no redirect, signed in
   `Porelo-Signature` (form `porelo-planner-request-1`); an answer is taken only when its `Porelo-Answer` holds and it is
   at most 16 MiB. A `401` reads the file once more and sends the request again only to a planner started anew under
-  another port or token. A read may take 30 seconds and a write 2 minutes, the proof 60 seconds, each times the
-  services factor.
+  another port or token. The time limits:
+
+  | Request | Limit, times `services` |
+  |---|---|
+  | the proof | 60 seconds |
+  | a read (`GET`) | 30 seconds |
+  | a write (`POST`, `PUT`, `DELETE`) | 2 minutes |
 
 ## The person's planner's operations
 
@@ -202,10 +222,11 @@ client may use either.
   `body`; its schemas come from the description, every `$ref` resolved into the tool's own `$defs`. Its output schema
   is the lowest 2xx answer's JSON schema.
 - A call fills the path, each argument percent-encoded as one segment (an empty one, `.` and `..` are refused), adds the
-  query in the declared order and sends `body` as JSON, signed as above. A 2xx answer's body is the result, an object as
-  it came, any other JSON value or text under `result`. Any other status is a tool error named by the problem body's
-  `title` (or `HttpStatus<code>`), with `{"status": <code>, "body": <the body>}` as it came. An argument that cannot be
-  sent is refused as `InvalidArgument` before anything is sent.
+  query in the declared order and sends `body` as JSON, signed as above. An argument that cannot be sent is refused as
+  `InvalidArgument` before anything is sent.
+- A 2xx answer's body is the result, an object as it came, any other JSON value or text under `result`.
+- Any other status is a tool error named by the problem body's `title` (or `HttpStatus<code>`), with
+  `{"status": <code>, "body": <the body>}` as it came.
 - A planner that is not running, or that cannot be proved or believed, is named on standard error at start with its
   reason (`NOT_RUNNING`, `ADDRESS_REFUSED`, `PROOF_REFUSED`, ...), and the client is offered no tools; a call that finds
   it gone later is a JSON-RPC error (`-32603`) naming the reason.
