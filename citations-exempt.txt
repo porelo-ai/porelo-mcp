@@ -5,3 +5,7 @@ server/src/test/resources/planner-answers/move-story-beside-issue.json
 server/src/test/resources/planner-answers/move-story-beside-issue.request.json
 server/src/test/resources/planner-answers/move-story-through-refused.json
 server/src/test/resources/planner-answers/move-story-through-refused.request.json
+server/src/test/resources/planner-answers/set-story-text-refused.json
+server/src/test/resources/planner-answers/set-story-text-refused.request.json
+server/src/test/resources/planner-answers/set-story-text.json
+server/src/test/resources/planner-answers/set-story-text.request.json

@@ -1,0 +1,1 @@
+{"detail":"Acceptance: The heading is one of a part's; write the part under its own name","instance":"/","status":422,"title":"EditNotAllowed","type":"urn:porelo-planner:EditNotAllowed","parameters":{"item":"ST72","field":"","reason":"Acceptance: The heading is one of a part's; write the part under its own name","part":"Acceptance","fault":"HEADING","found":""}}

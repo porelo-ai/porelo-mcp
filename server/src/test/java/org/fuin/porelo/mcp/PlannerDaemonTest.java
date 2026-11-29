@@ -273,6 +273,71 @@ class PlannerDaemonTest {
         assertThat(planner.requests).as("no request for an excluded operation").isEmpty();
     }
 
+    // Harm: a section's rewrite or removal reaches the planner altered, or a null that removes a
+    // section or a part is dropped and the section stays.
+    @Test
+    void aStorysSectionsAreRewrittenAndRemovedAsSent() throws Exception {
+        FakePlanner planner = new FakePlanner();
+        String answer = answer("set-story-text.json");
+        planner.answer = new Planner.Answer(200, "application/json", answer);
+        Object body = Json.parseDecimals(answer("set-story-text.request.json"));
+        String story = seenOne(body);
+        Map<String, Object> reply =
+                real(planner)
+                        .call(
+                                "setStoryText",
+                                Map.of("project", "sample", "story", story, "body", body));
+        assertThat(planner.requests)
+                .as("the real story text write's REST request, the body as sent")
+                .containsExactly(
+                        new Planner.Request(
+                                "PUT",
+                                "/projects/sample/stories/" + story + "/text",
+                                Json.write(body)));
+        assertThat(reply).as("the saved answer as it came").isEqualTo(Json.parseDecimals(answer));
+    }
+
+    // Harm: the planner's refusal of a section it keeps for itself reaches the agent renamed or
+    // without the part it names.
+    @Test
+    void aRefusedSectionReachesTheAgentAsThePlannerNamedIt() throws Exception {
+        FakePlanner planner = new FakePlanner();
+        String problem = answer("set-story-text-refused.json");
+        planner.answer = new Planner.Answer(422, "application/problem+json", problem);
+        Object body = Json.parseDecimals(answer("set-story-text-refused.request.json"));
+        String story = seenOne(body);
+        Map<String, Object> args = Map.of("project", "sample", "story", story, "body", body);
+        assertThatThrownBy(() -> real(planner).call("setStoryText", args))
+                .as("the planner's refusal, unchanged")
+                .isInstanceOfSatisfying(
+                        VarlinkException.class,
+                        error -> {
+                            assertThat(error.getErrorName())
+                                    .as("the refusal's name")
+                                    .isEqualTo("EditNotAllowed");
+                            assertThat(error.getParameters())
+                                    .as("its status and every parameter")
+                                    .isEqualTo(
+                                            Map.of(
+                                                    "status",
+                                                    422,
+                                                    "body",
+                                                    Json.parseDecimals(problem)));
+                        });
+        assertThat(planner.requests)
+                .as("the refused write reached the planner as sent")
+                .containsExactly(
+                        new Planner.Request(
+                                "PUT",
+                                "/projects/sample/stories/" + story + "/text",
+                                Json.write(body)));
+    }
+
+    /** The one item a write's seen versions name, its target. */
+    private static String seenOne(Object body) {
+        return object(object(body).get("seen")).keySet().iterator().next();
+    }
+
     // Harm: a move batch with a story beside an issue reaches the planner altered, or its per-item
     // answer, a story's SAVED or REFUSED among them, reaches the agent changed.
     @ParameterizedTest

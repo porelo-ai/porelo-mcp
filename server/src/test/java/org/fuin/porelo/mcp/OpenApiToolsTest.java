@@ -31,7 +31,7 @@ class OpenApiToolsTest {
                 }
             }
         }
-        assertThat(allowed).as("the real description's allowed reference set").hasSize(30);
+        assertThat(allowed).as("the real description's allowed reference set").hasSize(31);
         OpenApiTools.Description described = OpenApiTools.of(Json.write(fixture));
         McpSession session = new McpSession(described.tools(), (method, args) -> Map.of(), "0");
         Map<String, Object> reply =
@@ -69,7 +69,7 @@ class OpenApiToolsTest {
         assertThat(OpenApiTools.of(Json.write(fixture)).tools())
                 .as("a future marked operation")
                 .extracting(Tool::name)
-                .hasSize(31)
+                .hasSize(32)
                 .contains("future");
     }
 
@@ -106,6 +106,33 @@ class OpenApiToolsTest {
                                 .get("components/schemas/Outline"));
         assertThat(object(object(outline.get("properties")).get("next")).get("type"))
                 .as("the output schema admits the last page's null cursor")
+                .isEqualTo(List.of("string", "null"));
+    }
+
+    // Harm: the tool lacks a story's sections or a part that null removes, so an agent cannot
+    // rewrite or remove them, or its client refuses the null before the planner sees it.
+    @Test
+    void setStoryTextTakesAStorysSectionsAndItsFourKnownParts() throws Exception {
+        Map<String, Object> input = tools().get("setStoryText").inputSchema();
+        Map<String, Object> request =
+                resolve(input, object(object(input.get("properties")).get("body")));
+        Map<String, Object> members = object(request.get("properties"));
+        for (String part : List.of("acceptance", "toBeChecked", "plan", "openQuestions")) {
+            assertThat(members).as("the story's part %s", part).containsKey(part);
+            assertThat(resolve(input, object(members.get(part))).get("type"))
+                    .as("a text, or null that removes the part %s", part)
+                    .isEqualTo(List.of("string", "null"));
+        }
+        assertThat(members).as("a section named by its heading").containsKey("sections");
+        Map<String, Object> sections = resolve(input, object(members.get("sections")));
+        assertThat(sections.get("type")).as("sections are a list, in order").isEqualTo("array");
+        Map<String, Object> section =
+                object(resolve(input, object(sections.get("items"))).get("properties"));
+        assertThat(resolve(input, object(section.get("heading"))).get("type"))
+                .as("a section's heading")
+                .isEqualTo("string");
+        assertThat(resolve(input, object(section.get("text"))).get("type"))
+                .as("a section's text, or null that removes it with its heading")
                 .isEqualTo(List.of("string", "null"));
     }
 
