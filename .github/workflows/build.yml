@@ -15,6 +15,12 @@ on:
         # A workflow-only change is the Workflow check's, a change to documents alone the Shared rules check's.
         paths-ignore: ['**.md', 'doc/**', 'mkdocs.yml', '.github/**']
     workflow_dispatch:
+        inputs:
+            # On main only: the packages built and published alone, no test run; elsewhere the Build runs as on a push.
+            publish_only:
+                description: Publish a snapshot from main without any tests
+                type: boolean
+                default: false
 
 permissions:
     contents: read
@@ -30,6 +36,8 @@ jobs:
         runs-on: ubuntu-24.04
         # A run takes about 5 minutes with the native build; a slow runner must end, not run for GitHub's six hours.
         timeout-minutes: 35
+        env:
+            PUBLISH_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_only && github.ref == 'refs/heads/main' }}
         steps:
             # Every commit, so the pushed range can be read.
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -92,7 +100,9 @@ jobs:
             # validate runs check-actions, check-shared, check-citations and check-readmes; -Pnative builds the executable
             # and both packages, and its integration tests run the executable unpacked from each.
             - name: Build, unit tests, the shared checks, and the packages
-              run: ./mvnw -B -U -s settings.xml -Pnative verify ${{ steps.channel.outputs.args }}
+              env:
+                  SKIP_TESTS: ${{ env.PUBLISH_ONLY == 'true' && '-DskipTests' || '' }}
+              run: ./mvnw -B -U -s settings.xml -Pnative verify $SKIP_TESTS ${{ steps.channel.outputs.args }}
 
             - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
               with:
@@ -105,14 +115,14 @@ jobs:
             # porelo-release's artifactory command, the one upload helper (porelo-buildtools' doc/publishing.md), at the
             # version the parent names.
             - name: The publishing tools
-              if: vars.PORELO_PUBLISH == 'true' && github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref_type == 'tag')
+              if: vars.PORELO_PUBLISH == 'true' && ((github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref_type == 'tag')) || env.PUBLISH_ONLY == 'true')
               run: ./mvnw -B -q -Pci-tools -s settings.xml -N dependency:build-classpath -Dmdep.outputFile="$RUNNER_TEMP/tools-cp.txt"
 
             # Only what main or a release tag builds is published; a pull request's packages stay an artifact. The
             # properties put a .deb into the channel's index: without them it is stored, never listed.
             - name: Publish the packages
               timeout-minutes: 20
-              if: vars.PORELO_PUBLISH == 'true' && github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref_type == 'tag')
+              if: vars.PORELO_PUBLISH == 'true' && ((github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref_type == 'tag')) || env.PUBLISH_ONLY == 'true')
               env:
                   JF_URL: ${{ vars.JF_URL }}
                   JF_ACCESS_TOKEN: ${{ secrets.JF_ACCESS_TOKEN }}
@@ -142,7 +152,7 @@ jobs:
             # as a machine installing from it reads it, until it names the very files just uploaded.
             - name: The packages are indexed, not merely stored
               timeout-minutes: 12
-              if: vars.PORELO_PUBLISH == 'true' && github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref_type == 'tag')
+              if: vars.PORELO_PUBLISH == 'true' && ((github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref_type == 'tag')) || env.PUBLISH_ONLY == 'true')
               env:
                   JF_URL: ${{ vars.JF_URL }}
                   CHANNEL: ${{ steps.channel.outputs.channel }}
