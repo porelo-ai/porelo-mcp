@@ -72,7 +72,7 @@ public final class Main {
         final String mode = args.length == 0 ? "" : args[0];
         if (!Set.of("serve", "tasks", "planner", "--check").contains(mode)) {
             err.println(
-                    "porelo-mcp: usage: porelo-mcp serve --task <name> --socket <path> --daemon-socket <path>"
+                    "porelo-mcp: usage: porelo-mcp serve --task <container> --socket <path> --daemon-socket <path>"
                             + " [--limits <line>]");
             err.println("       porelo-mcp tasks [--daemon-socket <path>] [--limits <line>]");
             err.println("       porelo-mcp planner [--limits <line>]");
@@ -93,7 +93,7 @@ public final class Main {
             case "--check" -> check(arguments.rest(), out, err, environment);
             case "tasks" -> tasks(arguments.rest(), in, out, err, environment);
             case "planner" -> planner(arguments, in, out, err, environment);
-            default -> serve(arguments, in, out, err);
+            default -> serve(arguments, in, out, err, environment);
         };
     }
 
@@ -135,7 +135,11 @@ public final class Main {
 
     /** Serves one task's MCP socket, as the daemon starts it. */
     private static int serve(
-            Arguments arguments, InputStream in, PrintStream out, PrintStream err) {
+            Arguments arguments,
+            InputStream in,
+            PrintStream out,
+            PrintStream err,
+            Map<String, String> environment) {
         final Map<String, String> options;
         try {
             options = options(arguments.rest(), Set.of("--task", "--socket", "--daemon-socket"));
@@ -165,9 +169,14 @@ public final class Main {
                     "porelo-mcp: " + task + ": standard input cannot be read: " + ex.getMessage());
             return REFUSED;
         }
-        final List<Tool> tools;
+        final Toolbox toolbox;
         try {
-            tools = toolsOf(daemon.describe(INTERFACE), err);
+            final String description = daemon.describe(INTERFACE);
+            final List<Tool> tools = withoutSigning(toolsOf(description, err), err);
+            toolbox =
+                    signsForPlanner(description)
+                            ? taskTools(tools, daemon, task, arguments.limits(), err, environment)
+                            : Toolbox.of(tools, daemon, true);
         } catch (VarlinkException | IllegalArgumentException ex) {
             err.println(
                     "porelo-mcp: "
@@ -199,7 +208,7 @@ public final class Main {
                     new McpHttpServer(
                             socket,
                             token,
-                            new McpSession(tools, daemon, version()),
+                            new McpSession(toolbox, version()),
                             McpHttpServer.sameUserAs(SocketPlace.check(socket)),
                             arguments.limits().services(DEADLINE));
         } catch (StartRefused ex) {
@@ -233,6 +242,48 @@ public final class Main {
             server.close();
         }
         return stopped.get() ? STOPPED : FAILED;
+    }
+
+    /**
+     * Whether the task's daemon socket signs planner requests for the task: it describes {@code
+     * SignForPlanner} only when the task's signed project file lets the task reach the planner.
+     */
+    static boolean signsForPlanner(String description) {
+        return VarlinkIdl.parse(description).methods().stream()
+                .anyMatch(method -> method.name().equals(TaskSigner.NAME));
+    }
+
+    /**
+     * The tools but {@code SignForPlanner}, which signs whatever bytes it is given and is this
+     * program's own call: a marker that offers it is named and refused here too.
+     */
+    static List<Tool> withoutSigning(List<Tool> tools, PrintStream err) {
+        final List<Tool> kept = new ArrayList<>();
+        for (final Tool tool : tools) {
+            if (tool.name().equals(TaskSigner.NAME)) {
+                err.println(
+                        "porelo-mcp: "
+                                + tool.name()
+                                + " is marked for agents, yet it is porelo-mcp's own call: no tool");
+            } else {
+                kept.add(tool);
+            }
+        }
+        err.flush();
+        return List.copyOf(kept);
+    }
+
+    /** The daemon's tools and the planner's, each planner request signed by the task's key. */
+    private static Toolbox taskTools(
+            List<Tool> tools,
+            SocketDaemon daemon,
+            String task,
+            LimitFactors limits,
+            PrintStream err,
+            Map<String, String> environment) {
+        final TaskSigner signer = new TaskSigner(daemon, task);
+        return new TaskTools(
+                tools, daemon, PlannerClient.of(environment, limits, signer), signer, err);
     }
 
     /**

@@ -39,7 +39,7 @@ class NativeServeIT {
                                     executable(),
                                     "serve",
                                     "--task",
-                                    "t-1",
+                                    "porelo-walk357_t-1",
                                     "--socket",
                                     socket.toString(),
                                     "--daemon-socket",
@@ -165,6 +165,21 @@ class NativeServeIT {
             assertThat(((Map<?, ?>) ran.answers().get(1).get("result")).get("structuredContent"))
                     .as("the planner's signed answer, its proof checked")
                     .isEqualTo(Map.of("id", "p#1"));
+        }
+    }
+
+    // Harm: a native build whose task signer or planner routing was left out, found only on a
+    // machine.
+    @Test
+    void serveOffersThePlannerSignedByTheTaskKeyWhenTheDaemonSignsForIt() throws Exception {
+        List<Process> processes = new java.util.ArrayList<>();
+        try {
+            ServeCommandTest.servesThePlannerSignedByTheTaskKey(
+                    directory, List.of(executable()), processes);
+        } finally {
+            for (Process process : processes) {
+                process.destroyForcibly();
+            }
         }
     }
 

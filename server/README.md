@@ -7,6 +7,7 @@ address file.
 
 - Besides the JSpecify annotations, it depends on `porelo-wire` alone, for Varlink and JSON; why no MCP SDK is in [doc/decisions.md](../doc/decisions.md).
 - Its tests run against a stand-in daemon serving the real interface, kept under `src/test/resources/varlink` with the
-  porelo commit it was taken from.
+  porelo commit it was taken from, and a stand-in planner that verifies a task's signature with `ssh-keygen`; the
+  task request form is held to the planner's own vector in `src/test/resources/planner-vector`.
 - Its `native` profile builds the native executable and its DEB and RPM; `PackagesIT` and `NativeServeIT` run what
   they install, and porelo-release's `check-linkage` and `check-package-version` read what they declare.

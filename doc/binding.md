@@ -13,7 +13,8 @@ by `porelod` alone; `porelo-mcp` passes every answer and refusal on as it came.
 
 - `<dir>` is `$XDG_RUNTIME_DIR/porelo/mcp`, made by `porelod` with mode `0700`. `porelod` removes a stale socket of the
   task before a start or a resume.
-- `--task` only names the process in its log and in `task status`. It is never sent to the daemon and carries no right.
+- `--task` is the task's container. It names the process in its log and in `task status`, and is never sent to the
+  daemon. On a socket that signs for the planner it must be the container of the principal the daemon signs as.
 - `--limits` is the limits line of porelo's `doc/limits.md`, read by `LimitFactors` of `porelo-wire`:
   - Each connection's deadline is 30 seconds times `services`, for the client to send its request and, apart, to
     take its answer. It never runs while the daemon works on a call, which only the daemon bounds.
@@ -139,8 +140,8 @@ client may use either.
 - `porelo-mcp tasks [--daemon-socket <path>] [--limits <line>]` serves a person's own MCP client on the host over
   standard input and output, on the person's own daemon socket, by default `$XDG_RUNTIME_DIR/porelo/porelod.sock`.
 - `porelo-mcp planner [--limits <line>]` serves a person's own MCP client over standard input and output with the
-  person's running planner's operations (see [The person's planner's operations](#the-persons-planners-operations));
-  the planner is never offered on a task's socket.
+  person's running planner's operations (see [The person's planner's operations](#the-persons-planners-operations)),
+  signed as the window signs.
 - It offers the methods the daemon marks for agents (see [Tools](#tools)), and never one of porelo's hand-kept
   never-set - such as stopping every task, clearing the vault, or panic - whatever its marker says.
 - The never-set comes from the daemon at run time, by `org.fuin.porelo.Tasks1.McpMethods() -> (never: []string)`, each
@@ -185,8 +186,9 @@ client may use either.
 
 ## The person's planner
 
-`porelo-mcp` calls the person's running planner as the window does, by the planner's own contract (its
-`planner.yaml`); nothing of it passes through `porelod`.
+`porelo-mcp` calls the person's running planner by the planner's own contract (its `planner.yaml`): over stdio as the
+window does, and for a task signed by the task's own key, which only `porelod` holds (see
+[The planner on a task's socket](#the-planner-on-a-tasks-socket)).
 
 - **The address.** It reads `porelo-planner/planner.json` in the account's runtime directory (`XDG_RUNTIME_DIR`, or
   `/run/user/<uid>` when unset) under the window's checks:
@@ -202,7 +204,7 @@ client may use either.
   answer is the one HMAC of the token over the port and those bytes: a planner that ended leaves its port to whoever
   binds it next. A refused proof or nobody listening reads the file once more, then fails.
 - **Each request** goes to `127.0.0.1` on HTTP/1.1, through no proxy and following no redirect, signed in
-  `Porelo-Signature` (form `porelo-planner-request-1`); an answer is taken only when its `Porelo-Answer` holds and it is
+  `Porelo-Signature` (form `porelo-planner-request-1`), or for a task in `Porelo-Task-Signature`; an answer is taken only when its `Porelo-Answer` holds and it is
   at most 16 MiB. A `401` reads the file once more and sends the request again only to a planner started anew under
   another port or token. The time limits:
 
@@ -231,6 +233,43 @@ client may use either.
 - A planner that is not running, or that cannot be proved or believed, is named on standard error at start with its
   reason (`NOT_RUNNING`, `ADDRESS_REFUSED`, `PROOF_REFUSED`, ...), and the client is offered no tools; a call that finds
   it gone later is a JSON-RPC error (`-32603`) naming the reason.
+
+## The planner on a task's socket
+
+- **The switch.** `serve` offers the planner's tools beside the daemon's only when the task's daemon socket describes
+  `org.fuin.porelo.Tasks1.SignForPlanner`. `porelod` carries that method, marked `x-mcp: false`, on a task's own socket
+  only when the task's signed project file says `mcp.planner: true`; it is never on the person's own socket, and it is
+  never a tool: one the daemon marks for agents all the same is named on standard error and not offered. No argument
+  of `serve` turns it on.
+- **The signature.** For each request, `GET /openapi` included, `porelo-mcp` builds the bytes of form
+  `porelo-planner-task-request-1`: the label, a zero byte, then each field as its length in four bytes big endian and
+  its bytes: the method, the raw request target, `Host`, `Content-Type` (empty when absent), the SHA-256 of the body,
+  the time in UTC seconds in decimal and the 16-byte nonce. These are form 1's fields under their own label, so no
+  signature of one form passes as the other.
+  - It calls `SignForPlanner(bytes: string) -> (signature: string, principal: string)` with the standard base64 of
+    those bytes (at most 4 KiB). `porelod` refuses bytes without the label, signs in the namespace `porelo-planner`
+    with the task's key and certificate, and answers the armored SSHSIG, which carries the certificate, and the
+    principal `task:<project>:<task>`.
+  - The request carries `Porelo-Task-Signature: porelo-planner-task-request-1;t=<time>;n=<nonce>;s=<SSHSIG>`, nonce
+    and SSHSIG blob in base64url without padding, and no `Porelo-Signature`. The listener's proof and the answer's
+    `Porelo-Answer` are still checked with the token of `planner.json`.
+  - A principal outside Porelo's project and task name forms, or of a task whose container is not `--task`, is refused
+    and nothing is sent. Those forms hold no `_`, so each container names one principal alone.
+- **The project.** Only the planner's operations marked `x-mcp: true` that take a `project` path parameter are tools.
+  `project` is left out of each tool's input, a call naming it is refused as `InvalidArgument`, and every call's path
+  names the project of the principal, so a task never names another project.
+- **When the planner runs.** Its description is read at the first `tools/list`, or the first call of a name that is no
+  daemon tool, and again at each while it could not be read, so a planner started after the task is offered. A call
+  that finds the planner no longer running drops what was read, so its tools are absent again until it runs. While
+  they are absent the daemon's keep working, and such a call is a JSON-RPC error (`-32603`) naming the reason,
+  `NOT_RUNNING` among them. The reason is named on standard error once while it lasts. One reading runs at a time; a
+  look while it runs gets the daemon's tools at once, and a call of a planner tool then is a JSON-RPC error saying the
+  description is still being read. Tool names of the
+  planner and the daemon never meet: a planner whose operation is named as a daemon method offers no tools.
+- **Refusals.** A refusal of `SignForPlanner`, such as `TaskUncertified` or `CertificateEnded`, is a JSON-RPC error
+  (`-32603`) naming `NOT_SIGNED` and the refusal; nothing is sent to the planner. A planner's refusal, such as `403
+  PersonOnly`, is a tool error as in [The person's planner's operations](#the-persons-planners-operations).
+- **The tool list may change** on a task's socket: its `ttlMs` is 0.
 
 ## Checking it
 

@@ -45,6 +45,63 @@ class PlannerSignatureTest {
                 .isEqualTo("i_GGT6A769tJy81GkQoj2SAFmcJafS8Wu8ik66-BsOA");
     }
 
+    // Harm: a task's request the planner refuses, or one whose signature could pass as form 1's.
+    @Test
+    void theTaskRequestFormAndHeaderEqualThePlannersTaskVector() throws Exception {
+        final java.util.Map<?, ?> vector;
+        try (var in =
+                PlannerSignatureTest.class.getResourceAsStream(
+                        "/planner-vector/task-request.json")) {
+            vector =
+                    (java.util.Map<?, ?>)
+                            org.fuin.porelo.wire.Json.parse(
+                                    new String(in.readAllBytes(), StandardCharsets.UTF_8));
+        }
+        final java.util.Map<?, ?> request = (java.util.Map<?, ?>) vector.get("request");
+        final byte[] nonce = java.util.HexFormat.of().parseHex((String) request.get("nonceHex"));
+        final long time = Long.parseLong((String) request.get("time"));
+
+        final byte[] form =
+                PlannerSignature.taskRequest(
+                        (String) request.get("method"),
+                        (String) request.get("target"),
+                        (String) request.get("host"),
+                        (String) request.get("contentType"),
+                        ((String) request.get("body")).getBytes(StandardCharsets.UTF_8),
+                        time,
+                        nonce);
+        final String header =
+                PlannerSignature.taskHeader(time, nonce, (String) vector.get("sshsigArmored"));
+
+        assertThat(java.util.HexFormat.of().formatHex(form))
+                .as("the signed bytes, byte for byte")
+                .isEqualTo(vector.get("formHex"));
+        assertThat(PlannerSignature.TASK_HEADER + ": " + header)
+                .as("the header")
+                .isEqualTo(vector.get("header"));
+    }
+
+    // Harm: a daemon's answer that is no signature sent on as if it were one.
+    @Test
+    void anAnswerThatIsNoArmoredSshsigIsRefused() {
+        final String notSshsig =
+                "-----BEGIN SSH SIGNATURE-----\n"
+                        + java.util.Base64.getEncoder()
+                                .encodeToString("NOTSIG-and-more".getBytes(StandardCharsets.UTF_8))
+                        + "\n-----END SSH SIGNATURE-----\n";
+        for (String refused :
+                java.util.List.of(
+                        "",
+                        "U1NIU0lH",
+                        notSshsig,
+                        "-----BEGIN SSH SIGNATURE-----\n%%%\n-----END SSH SIGNATURE-----")) {
+            org.assertj.core.api.Assertions.assertThatThrownBy(
+                            () -> PlannerSignature.taskHeader(1, new byte[16], refused))
+                    .as("refused: %s", refused)
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+    }
+
     private static byte[] bytes(int first, int count) {
         final byte[] bytes = new byte[count];
         for (int i = 0; i < count; i++) {

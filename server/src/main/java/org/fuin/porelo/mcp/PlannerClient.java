@@ -69,14 +69,85 @@ final class PlannerClient implements Planner {
 
     private final HttpClient http;
 
+    private final Signer signer;
+
     /**
-     * Calls the planner the address file names, read anew for every call.
+     * Signs a request: the headers that carry its signature.
+     *
+     * <p>The listener's proof and the check of the answer stay under the address's token, whoever
+     * signs the request.
+     */
+    @FunctionalInterface
+    interface Signer {
+
+        /**
+         * The headers that sign one request.
+         *
+         * @param address The planner's address, its token included.
+         * @param request What is signed.
+         * @return The headers, by name.
+         * @throws Planner.Unavailable When the request cannot be signed.
+         */
+        Map<String, String> sign(PlannerAddress address, Signed request);
+
+        /** Signs as the window does, with the planner's token in {@code Porelo-Signature}. */
+        Signer WINDOW =
+                (address, request) ->
+                        Map.of(
+                                PlannerSignature.HEADER,
+                                PlannerSignature.request(
+                                        address.token(),
+                                        request.method(),
+                                        request.target(),
+                                        request.host(),
+                                        request.contentType(),
+                                        request.body(),
+                                        request.time(),
+                                        request.nonce()));
+    }
+
+    /**
+     * The fields of a request that are signed.
+     *
+     * @param method The method.
+     * @param target The raw request target as sent.
+     * @param host The {@code Host} header.
+     * @param contentType The {@code Content-Type} header, empty when absent.
+     * @param body The body's bytes, empty when absent.
+     * @param time The UTC time in seconds.
+     * @param nonce The 16 bytes of the nonce, which the answer's check reads too.
+     */
+    record Signed(
+            String method,
+            String target,
+            String host,
+            String contentType,
+            byte[] body,
+            long time,
+            byte[] nonce) {}
+
+    /**
+     * Calls the planner the address file names, read anew for every call, signing as the window.
      *
      * @param addresses Reads the address, throwing {@link Planner.Unavailable} when it cannot.
      * @param limits The factors the limits follow.
      * @param clock The clock requests are signed by.
      */
     PlannerClient(Supplier<PlannerAddress> addresses, LimitFactors limits, Clock clock) {
+        this(addresses, limits, clock, Signer.WINDOW);
+    }
+
+    /**
+     * Calls the planner the address file names, read anew for every call.
+     *
+     * @param addresses Reads the address, throwing {@link Planner.Unavailable} when it cannot.
+     * @param limits The factors the limits follow.
+     * @param clock The clock requests are signed by.
+     * @param signer Signs each request.
+     */
+    PlannerClient(
+            Supplier<PlannerAddress> addresses, LimitFactors limits, Clock clock, Signer signer) {
+        this.signer = signer;
         this.addresses = addresses;
         this.limits = limits;
         this.clock = clock;
@@ -98,7 +169,20 @@ final class PlannerClient implements Planner {
      * @return The client.
      */
     static PlannerClient of(Map<String, String> environment, LimitFactors limits) {
-        return new PlannerClient(() -> PlannerAddress.read(environment), limits, Clock.systemUTC());
+        return of(environment, limits, Signer.WINDOW);
+    }
+
+    /**
+     * Calls the planner of this account, each request signed by the given signer.
+     *
+     * @param environment The process's environment, for {@code XDG_RUNTIME_DIR}.
+     * @param limits The factors the limits follow.
+     * @param signer Signs each request.
+     * @return The client.
+     */
+    static PlannerClient of(Map<String, String> environment, LimitFactors limits, Signer signer) {
+        return new PlannerClient(
+                () -> PlannerAddress.read(environment), limits, Clock.systemUTC(), signer);
     }
 
     @Override
@@ -218,27 +302,28 @@ final class PlannerClient implements Planner {
         final String type = request.body() == null ? "" : JSON;
         final byte[] nonce = new byte[16];
         random.nextBytes(nonce);
-        final String signature =
-                PlannerSignature.request(
-                        address.token(),
-                        request.method(),
-                        request.target(),
-                        host(address.port()),
-                        type,
-                        body,
-                        clock.instant().getEpochSecond(),
-                        nonce);
+        final Map<String, String> signed =
+                signer.sign(
+                        address,
+                        new Signed(
+                                request.method(),
+                                request.target(),
+                                host(address.port()),
+                                type,
+                                body,
+                                clock.instant().getEpochSecond(),
+                                nonce));
         final Duration limit = limits.services(request.method().equals("GET") ? READ : WRITE);
         final HttpRequest.Builder builder =
                 HttpRequest.newBuilder(uri(address, request.target()))
                         .timeout(limit)
                         .header("Accept", JSON)
-                        .header(PlannerSignature.HEADER, signature)
                         .method(
                                 request.method(),
                                 request.body() == null
                                         ? HttpRequest.BodyPublishers.noBody()
                                         : HttpRequest.BodyPublishers.ofByteArray(body));
+        signed.forEach(builder::header);
         if (request.body() != null) {
             builder.header("Content-Type", type);
         }

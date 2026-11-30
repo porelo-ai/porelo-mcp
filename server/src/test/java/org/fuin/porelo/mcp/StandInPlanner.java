@@ -53,6 +53,22 @@ final class StandInPlanner implements AutoCloseable {
     /** The description it answers {@code GET /openapi} with, or {@code null} to answer as any. */
     volatile String openApi;
 
+    /**
+     * The allowed-signers file a request in the task form is verified against, or {@code null} to
+     * take only the window's form.
+     */
+    volatile java.nio.file.Path certifiers;
+
+    /** Where a task form's verification writes its scratch files. */
+    volatile java.nio.file.Path scratch;
+
+    /** The principal of each task form request it accepted, in order. */
+    final List<String> callers = Collections.synchronizedList(new ArrayList<>());
+
+    private static final Pattern TASK_SIGNED =
+            Pattern.compile(
+                    "porelo-planner-task-request-1;t=([0-9]+);n=([A-Za-z0-9_-]{22});s=([A-Za-z0-9_-]+)");
+
     StandInPlanner(String token) throws IOException {
         this.token = token;
         this.server =
@@ -96,27 +112,39 @@ final class StandInPlanner implements AutoCloseable {
                 proof(exchange, received);
                 return;
             }
-            final String header = exchange.getRequestHeaders().getFirst(PlannerSignature.HEADER);
-            final Matcher signed = header == null ? null : SIGNED.matcher(header);
-            if (refusesAll || signed == null || !signed.matches()) {
-                answer(exchange, null, 401, new byte[0]);
-                return;
-            }
-            final byte[] nonce = Base64.getUrlDecoder().decode(signed.group(2));
             final String type = exchange.getRequestHeaders().getFirst("Content-Type");
-            final String expected =
-                    PlannerSignature.request(
-                            token,
-                            exchange.getRequestMethod(),
-                            target,
-                            exchange.getRequestHeaders().getFirst("Host"),
-                            type == null ? "" : type,
-                            received,
-                            Long.parseLong(signed.group(1)),
-                            nonce);
-            if (!expected.equals(header)) {
-                answer(exchange, null, 401, new byte[0]);
-                return;
+            final String taskHeader =
+                    exchange.getRequestHeaders().getFirst(PlannerSignature.TASK_HEADER);
+            final byte[] nonce;
+            if (taskHeader != null) {
+                nonce = taskNonce(exchange, target, type, received, taskHeader);
+                if (nonce == null) {
+                    answer(exchange, null, 401, new byte[0]);
+                    return;
+                }
+            } else {
+                final String header =
+                        exchange.getRequestHeaders().getFirst(PlannerSignature.HEADER);
+                final Matcher signed = header == null ? null : SIGNED.matcher(header);
+                if (refusesAll || signed == null || !signed.matches()) {
+                    answer(exchange, null, 401, new byte[0]);
+                    return;
+                }
+                nonce = Base64.getUrlDecoder().decode(signed.group(2));
+                final String expected =
+                        PlannerSignature.request(
+                                token,
+                                exchange.getRequestMethod(),
+                                target,
+                                exchange.getRequestHeaders().getFirst("Host"),
+                                type == null ? "" : type,
+                                received,
+                                Long.parseLong(signed.group(1)),
+                                nonce);
+                if (!expected.equals(header)) {
+                    answer(exchange, null, 401, new byte[0]);
+                    return;
+                }
             }
             if (stalls) {
                 exchange.sendResponseHeaders(200, 100);
@@ -138,6 +166,50 @@ final class StandInPlanner implements AutoCloseable {
                     body == null ? new String(received, StandardCharsets.UTF_8) : body;
             answer(exchange, nonce, status, answered.getBytes(StandardCharsets.UTF_8));
         }
+    }
+
+    /**
+     * The nonce of a request in the task form whose signature {@code ssh-keygen} accepts over the
+     * bytes rebuilt from what arrived, its principal kept; {@code null} for any other.
+     */
+    private byte[] taskNonce(
+            HttpExchange exchange, String target, String type, byte[] received, String header)
+            throws IOException {
+        final java.nio.file.Path allowed = certifiers;
+        final Matcher signed = TASK_SIGNED.matcher(header);
+        if (refusesAll
+                || allowed == null
+                || !signed.matches()
+                || exchange.getRequestHeaders().containsKey(PlannerSignature.HEADER)) {
+            return null;
+        }
+        final byte[] nonce = Base64.getUrlDecoder().decode(signed.group(2));
+        final byte[] bytes =
+                PlannerSignature.taskRequest(
+                        exchange.getRequestMethod(),
+                        target,
+                        exchange.getRequestHeaders().getFirst("Host"),
+                        type == null ? "" : type,
+                        received,
+                        Long.parseLong(signed.group(1)),
+                        nonce);
+        final String armored =
+                "-----BEGIN SSH SIGNATURE-----\n"
+                        + Base64.getMimeEncoder(70, "\n".getBytes(StandardCharsets.US_ASCII))
+                                .encodeToString(Base64.getUrlDecoder().decode(signed.group(3)))
+                        + "\n-----END SSH SIGNATURE-----\n";
+        final String principal;
+        try {
+            principal = TaskKeys.verified(allowed, scratch, bytes, armored);
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            return null;
+        }
+        if (principal == null) {
+            return null;
+        }
+        callers.add(principal);
+        return nonce;
     }
 
     private void proof(HttpExchange exchange, byte[] received) throws IOException {

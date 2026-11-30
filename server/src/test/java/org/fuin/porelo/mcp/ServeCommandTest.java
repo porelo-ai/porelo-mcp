@@ -176,6 +176,124 @@ class ServeCommandTest {
         }
     }
 
+    // Harm: a task's process that never offers the planner its project allows, or calls it
+    // unsigned by the task's key.
+    @Test
+    void onASocketThatSignsForThePlannerItServesThePlannersToolsSignedByTheTaskKey()
+            throws Exception {
+        String java = ProcessHandle.current().info().command().orElseThrow();
+        servesThePlannerSignedByTheTaskKey(
+                directory,
+                List.of(java, "-cp", System.getProperty("java.class.path"), Main.class.getName()),
+                processes);
+    }
+
+    // Harm: a task whose project file never allowed the planner reaching it all the same.
+    @Test
+    void onASocketThatDoesNotSignForThePlannerNoPlannerToolIsListed() throws Exception {
+        try (StandInPlanner planner = new StandInPlanner(PlannerCommandTest.TOKEN);
+                var daemon = new StandInDaemon(directory, StandInDaemon.tasks1(), Map.of())) {
+            planner.openApi = PlannerCommandTest.description();
+            Path runtime = PlannerCommandTest.runtime(directory, planner.port());
+            Path socket = mcpDirectory().resolve("t.sock");
+            Started started =
+                    start(
+                            socket,
+                            daemon.socket(),
+                            TOKEN + "\n",
+                            Map.of("XDG_RUNTIME_DIR", runtime.toString()));
+            started.awaitReady();
+
+            String answer =
+                    request(
+                            socket,
+                            McpHttpServerTest.post(McpHttpServerTest.LIST, "Bearer " + TOKEN));
+
+            assertThat(answer).as("the daemon's tools").contains("\"name\":\"Start\"");
+            assertThat(answer).as("no planner tool").doesNotContain("\"name\":\"getStory\"");
+            assertThat(planner.seen).as("the planner never asked").isEmpty();
+        }
+    }
+
+    /**
+     * Starts {@code serve} by the given command on a daemon socket that serves {@code
+     * SignForPlanner}, beside a planner that verifies with {@code ssh-keygen}, and checks that the
+     * planner's tools are listed without a project and a call reaches the principal's project
+     * signed by the task's key.
+     */
+    static void servesThePlannerSignedByTheTaskKey(
+            Path directory, List<String> program, List<Process> processes) throws Exception {
+        Path keyDirectory =
+                PlannerCommandTest.owned(Files.createDirectory(directory.resolve("keys")));
+        TaskKeys keys = new TaskKeys(keyDirectory, "task:walk357:t-1");
+        try (StandInPlanner planner = new StandInPlanner(PlannerCommandTest.TOKEN);
+                var daemon =
+                        new StandInDaemon(
+                                directory,
+                                TaskPlannerTest.tasks1Signing(),
+                                Map.of("SignForPlanner", keys.signForPlanner()))) {
+            planner.openApi = PlannerCommandTest.description();
+            planner.certifiers = keys.allowed();
+            planner.scratch = Files.createDirectory(directory.resolve("scratch"));
+            planner.body = "{\"id\":\"story-a\"}";
+            Path runtime = PlannerCommandTest.runtime(directory, planner.port());
+            Path mcp = PlannerCommandTest.owned(Files.createDirectory(directory.resolve("mcp")));
+            Path socket = mcp.resolve("t.sock");
+            List<String> command = new ArrayList<>(program);
+            command.addAll(
+                    List.of(
+                            "serve",
+                            "--task",
+                            "porelo-walk357_t-1",
+                            "--socket",
+                            socket.toString(),
+                            "--daemon-socket",
+                            daemon.socket().toString()));
+            ProcessBuilder builder = new ProcessBuilder(command);
+            builder.environment()
+                    .keySet()
+                    .removeIf(name -> !name.equals("PATH") && !name.equals("HOME"));
+            builder.environment().put("XDG_RUNTIME_DIR", runtime.toString());
+            Process process = builder.start();
+            processes.add(process);
+            try (OutputStream in = process.getOutputStream()) {
+                in.write((TOKEN + "\n").getBytes(StandardCharsets.US_ASCII));
+            }
+            Started started = new Started(process);
+            started.awaitReady();
+
+            String listed =
+                    request(
+                            socket,
+                            McpHttpServerTest.post(McpHttpServerTest.LIST, "Bearer " + TOKEN));
+            String called =
+                    request(
+                            socket,
+                            McpHttpServerTest.post(
+                                    TaskPlannerTest.call(2, "getStory", Map.of("story", "story-a")),
+                                    "Bearer " + TOKEN));
+            process.destroy();
+
+            assertThat(listed)
+                    .as("the daemon's tools and the planner's: %s", started.errors())
+                    .contains("\"name\":\"Start\"")
+                    .contains("\"name\":\"getStory\"");
+            assertThat(called)
+                    .as("the planner's answer: %s", started.errors())
+                    .contains("\"isError\":false")
+                    .contains("story-a");
+            assertThat(planner.seen)
+                    .as("the call reaches the principal's project")
+                    .anyMatch(seen -> seen.startsWith("GET /projects/walk357/stories/story-a "));
+            assertThat(planner.callers)
+                    .as("every request verified for the task's principal")
+                    .isNotEmpty()
+                    .containsOnly("task:walk357:t-1");
+            assertThat(process.waitFor(20, TimeUnit.SECONDS)).as("it exits").isTrue();
+            assertThat(process.exitValue()).as("stopped on SIGTERM").isEqualTo(0);
+        }
+    }
+
     private static String request(Path socket, String request) throws IOException {
         try (var client =
                 java.nio.channels.SocketChannel.open(java.net.StandardProtocolFamily.UNIX)) {
@@ -241,6 +359,16 @@ class ServeCommandTest {
 
     private Started start(Path socket, Path daemonSocket, String token, String... more)
             throws IOException {
+        return start(socket, daemonSocket, token, Map.of(), more);
+    }
+
+    private Started start(
+            Path socket,
+            Path daemonSocket,
+            String token,
+            Map<String, String> environment,
+            String... more)
+            throws IOException {
         String java = ProcessHandle.current().info().command().orElseThrow();
         List<String> command =
                 new ArrayList<>(
@@ -251,7 +379,7 @@ class ServeCommandTest {
                                 Main.class.getName(),
                                 "serve",
                                 "--task",
-                                "t-1",
+                                "porelo-walk357_t-1",
                                 "--socket",
                                 socket.toString(),
                                 "--daemon-socket",
@@ -261,6 +389,7 @@ class ServeCommandTest {
         builder.environment()
                 .keySet()
                 .removeIf(name -> !name.equals("PATH") && !name.equals("HOME"));
+        builder.environment().putAll(environment);
         Process process = builder.start();
         processes.add(process);
         try (OutputStream in = process.getOutputStream()) {

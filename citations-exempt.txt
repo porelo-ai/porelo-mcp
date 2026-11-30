@@ -9,3 +9,5 @@ server/src/test/resources/planner-answers/set-story-text-refused.json
 server/src/test/resources/planner-answers/set-story-text-refused.request.json
 server/src/test/resources/planner-answers/set-story-text.json
 server/src/test/resources/planner-answers/set-story-text.request.json
+# The planner's task request vector, whose signed body names a made-up issue of an issue number's shape.
+server/src/test/resources/planner-vector/task-request.json

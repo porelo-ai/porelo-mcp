@@ -61,7 +61,9 @@ public interface Planner {
         /** The connection broke or timed out, or the answer was larger than a planner sends. */
         UNREACHABLE,
         /** The planner answered its description with a status other than 200. */
-        NO_DESCRIPTION
+        NO_DESCRIPTION,
+        /** The daemon did not sign a task's request, or its signature or principal is refused. */
+        NOT_SIGNED
     }
 
     /** A call that reached no answer of the planner's that can be believed. */

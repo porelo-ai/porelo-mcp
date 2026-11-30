@@ -42,7 +42,7 @@ public final class McpSession {
     /** The {@code _meta} key holding a modern request's client capabilities. */
     static final String CLIENT_CAPABILITIES = "io.modelcontextprotocol/clientCapabilities";
 
-    /** How long a client may keep the discovery and the tool list: the tools never change. */
+    /** How long a client may keep the discovery and the tool list while the tools never change. */
     private static final long TTL_MS = 3_600_000;
 
     /** JSON-RPC's code for a message that is not JSON. */
@@ -60,10 +60,8 @@ public final class McpSession {
     /** JSON-RPC's code for a fault on this side: here, a daemon that could not be reached. */
     static final int INTERNAL_ERROR = -32603;
 
-    private final Map<String, Tool> tools = new LinkedHashMap<>();
-    private final Daemon daemon;
+    private final Toolbox toolbox;
     private final String version;
-    private final boolean runResults;
 
     /**
      * Serves the daemon's tools, a run's {@code result} shown as the daemon's contract says.
@@ -86,14 +84,23 @@ public final class McpSession {
      *     another backend's reply is shown whole, as it came.
      */
     public McpSession(List<Tool> tools, Daemon daemon, String version, boolean runResults) {
-        for (final Tool tool : tools) {
-            if (this.tools.put(tool.name(), tool) != null) {
-                throw new IllegalArgumentException("Two tools are named '" + tool.name() + "'");
-            }
-        }
-        this.daemon = daemon;
+        this(Toolbox.of(tools, daemon, runResults), version);
+    }
+
+    /**
+     * Serves the tools of a toolbox, which may change while it runs.
+     *
+     * @param toolbox The tools and where each call goes.
+     * @param version This program's version, as {@code initialize} names it.
+     */
+    McpSession(Toolbox toolbox, String version) {
+        this.toolbox = toolbox;
         this.version = version;
-        this.runResults = runResults;
+    }
+
+    /** How long a client may keep the discovery and the tool list. */
+    private long ttl() {
+        return toolbox.changes() ? 0 : TTL_MS;
     }
 
     /**
@@ -208,7 +215,7 @@ public final class McpSession {
             case "tools/list" -> {
                 final Map<String, Object> listed = new LinkedHashMap<>();
                 listed.put("tools", listed());
-                listed.put("ttlMs", TTL_MS);
+                listed.put("ttlMs", ttl());
                 listed.put("cacheScope", "private");
                 yield result(id, complete(listed));
             }
@@ -266,7 +273,7 @@ public final class McpSession {
         final Map<String, Object> result = new LinkedHashMap<>();
         result.put("supportedVersions", supportedVersions());
         result.put("capabilities", Map.of("tools", Map.of()));
-        result.put("ttlMs", TTL_MS);
+        result.put("ttlMs", ttl());
         result.put("cacheScope", "private");
         return result;
     }
@@ -298,7 +305,7 @@ public final class McpSession {
     }
 
     private List<Map<String, Object>> listed() {
-        return tools.values().stream().map(Tool::listed).toList();
+        return toolbox.tools().stream().map(Tool::listed).toList();
     }
 
     private @Nullable String call(
@@ -306,7 +313,12 @@ public final class McpSession {
         if (!(parameters.get("name") instanceof String name)) {
             return error(id, INVALID_PARAMS, "tools/call names no tool");
         }
-        final Tool tool = tools.get(name);
+        final @Nullable Tool tool;
+        try {
+            tool = toolbox.tool(name);
+        } catch (VarlinkException ex) {
+            return error(id, INTERNAL_ERROR, String.valueOf(ex.getMessage()));
+        }
         if (tool == null) {
             return error(id, INVALID_PARAMS, "No tool '" + name + "'");
         }
@@ -360,11 +372,11 @@ public final class McpSession {
             boolean modern) {
         final Map<String, Object> reply;
         try {
-            reply = daemon.call(tool.method(), given, cancellation);
+            reply = toolbox.daemon(tool).call(tool.method(), given, cancellation);
         } catch (VarlinkException ex) {
             return failed(id, ex, modern);
         }
-        return result(id, toolResult(reply, false, modern));
+        return result(id, toolResult(reply, false, modern, toolbox.runResults(tool)));
     }
 
     private static String busy(Object id) {
@@ -387,7 +399,7 @@ public final class McpSession {
         final Map<String, Object> last;
         try {
             last =
-                    daemon.stream(
+                    toolbox.daemon(tool).stream(
                             tool.method(),
                             given,
                             reply -> streams.send(cancellation, progress(token, ++count[0], reply)),
@@ -395,7 +407,7 @@ public final class McpSession {
         } catch (VarlinkException ex) {
             return failed(id, ex, modern);
         }
-        return result(id, toolResult(last, false, modern));
+        return result(id, toolResult(last, false, modern, toolbox.runResults(tool)));
     }
 
     /** A daemon's refusal as the tool's error, or a broken connection as a protocol error. */
@@ -408,7 +420,7 @@ public final class McpSession {
         refused.put("error", refusal);
         final Map<String, Object> refusedWith = ex.getParameters();
         refused.put("parameters", refusedWith == null ? Map.of() : refusedWith);
-        return result(id, toolResult(refused, true, modern));
+        return result(id, toolResult(refused, true, modern, false));
     }
 
     private static String progress(Object token, long count, Map<String, Object> reply) {
@@ -424,7 +436,7 @@ public final class McpSession {
     }
 
     private Map<String, Object> toolResult(
-            Map<String, Object> content, boolean isError, boolean modern) {
+            Map<String, Object> content, boolean isError, boolean modern, boolean runResults) {
         final Map<String, Object> result = new LinkedHashMap<>();
         result.put(
                 "content",

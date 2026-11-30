@@ -73,6 +73,40 @@ class OpenApiToolsTest {
                 .contains("future");
     }
 
+    // Harm: a task's tool that reaches the planner outside any project, where no principal's
+    // project bounds it, or one that still lets the agent name the project.
+    @Test
+    void fixingTheProjectKeepsOnlyOperationsTakingItAndTakesItOutOfTheirInput() throws Exception {
+        Map<String, Object> fixture = fixture();
+        object(fixture.get("paths")).put("/future", Map.of("get", operation("future")));
+
+        OpenApiTools.Description fixed = OpenApiTools.of(Json.write(fixture)).fixing("project");
+
+        assertThat(fixed.tools())
+                .as("the fixture's 31 operations, each under /projects/{project}, not /future")
+                .extracting(Tool::name)
+                .hasSize(31)
+                .doesNotContain("future");
+        assertThat(fixed.tools())
+                .as("no input names the project")
+                .allSatisfy(
+                        tool -> {
+                            assertThat(object(tool.inputSchema().get("properties")))
+                                    .as(tool.name())
+                                    .doesNotContainKey("project");
+                            assertThat(String.valueOf(tool.inputSchema().get("required")))
+                                    .as(tool.name())
+                                    .doesNotContain("project");
+                        });
+        assertThat(fixed.operations())
+                .as("the path still takes the project, which the caller fills, never the agent")
+                .allSatisfy(
+                        operation -> {
+                            assertThat(operation.pathArguments()).contains("project");
+                            assertThat(operation.requiredArguments()).doesNotContain("project");
+                        });
+    }
+
     // Harm: an agent cannot apply a correction the window offers, cannot reach a board read's
     // later pages, or sees a schema error instead of the last page, whose cursor is null.
     @Test

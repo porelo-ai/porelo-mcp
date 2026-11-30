@@ -1,0 +1,475 @@
+package org.fuin.porelo.mcp;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Clock;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.function.Supplier;
+import org.fuin.porelo.wire.Json;
+import org.fuin.porelo.wire.LimitFactors;
+import org.fuin.porelo.wire.varlink.VarlinkException;
+import org.fuin.porelo.wire.varlink.VarlinkServer;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+
+/**
+ * A task's own socket that reaches the planner: the daemon's tools beside the planner's, each
+ * planner request signed by the task's key through the daemon, which a planner verifies with {@code
+ * ssh-keygen}.
+ */
+class TaskPlannerTest {
+
+    static final String PRINCIPAL = "task:walk357:coord";
+
+    /** The method as the daemon describes it on a task socket allowed to reach the planner. */
+    static final String SIGN_FOR_PLANNER =
+            "\n# Signs a request to the person's planner by the task's own key.\n"
+                    + "# x-mcp: false porelo-mcp's own call to sign for the planner, never an"
+                    + " agent's tool\n"
+                    + "method SignForPlanner(bytes: string) -> (signature: string, principal:"
+                    + " string)\n";
+
+    @TempDir Path directory;
+
+    private TaskKeys keys;
+
+    private StandInPlanner planner;
+
+    private final List<AutoCloseable> closing = new ArrayList<>();
+
+    private final ByteArrayOutputStream errors = new ByteArrayOutputStream();
+
+    @BeforeEach
+    void keysAndPlanner() throws Exception {
+        keys =
+                new TaskKeys(
+                        PlannerCommandTest.owned(Files.createDirectory(directory.resolve("k"))),
+                        PRINCIPAL);
+        planner = new StandInPlanner(PlannerCommandTest.TOKEN);
+        closing.add(planner);
+        planner.openApi = PlannerCommandTest.description();
+        planner.certifiers = keys.allowed();
+        planner.scratch = Files.createDirectory(directory.resolve("scratch"));
+    }
+
+    @AfterEach
+    void close() throws Exception {
+        for (AutoCloseable each : closing) {
+            each.close();
+        }
+    }
+
+    static String tasks1Signing() throws IOException {
+        return StandInDaemon.tasks1() + SIGN_FOR_PLANNER;
+    }
+
+    // Harm: a task's call reaching another project than its certificate's, or signed so the
+    // planner cannot tell the task from the window.
+    @Test
+    void aPlannerCallReachesThePrincipalsProjectSignedByTheTaskKeyAsSshKeygenAccepts()
+            throws Exception {
+        McpSession session = session(Map.of("SignForPlanner", keys.signForPlanner()));
+
+        Map<?, ?> answer = result(session.handle(call(1, "getStory", Map.of("story", "story-a"))));
+
+        assertThat(answer.get("isError")).as("answered: %s", answer).isEqualTo(false);
+        assertThat(planner.callers)
+                .as("each request verified in porelo-planner for the certificate's principal")
+                .containsOnly(PRINCIPAL)
+                .hasSizeGreaterThanOrEqualTo(2);
+        assertThat(planner.seen)
+                .as("the call goes to the principal's project")
+                .anyMatch(seen -> seen.startsWith("GET /projects/walk357/stories/story-a "));
+        assertThat(planner.seen)
+                .as("no request carries the window's signature")
+                .noneMatch(seen -> seen.contains(PlannerSignature.HEADER + "="));
+    }
+
+    // Harm: an agent choosing the project its task's calls go to.
+    @Test
+    void noPlannerToolTakesAProjectAndOneGivenIsRefused() throws Exception {
+        McpSession session = session(Map.of("SignForPlanner", keys.signForPlanner()));
+
+        List<Map<?, ?>> tools = tools(session);
+        Map<?, ?> refused =
+                result(
+                        session.handle(
+                                call(
+                                        2,
+                                        "getStory",
+                                        Map.of("story", "story-a", "project", "other"))));
+
+        assertThat(tools)
+                .as("the daemon's tools and the planner's 31")
+                .anyMatch(tool -> tool.get("name").equals("getStory"))
+                .anyMatch(tool -> tool.get("name").equals("Start"));
+        java.util.Set<String> daemons =
+                Main.toolsOf(tasks1Signing(), new PrintStream(new ByteArrayOutputStream())).stream()
+                        .map(Tool::name)
+                        .collect(java.util.stream.Collectors.toSet());
+        List<Map<?, ?>> planned =
+                tools.stream().filter(tool -> !daemons.contains(tool.get("name"))).toList();
+        assertThat(planned).as("the planner's 31 operations").hasSize(31);
+        assertThat(planned)
+                .as("no planner tool's arguments name a project")
+                .noneMatch(
+                        tool ->
+                                ((Map<?, ?>)
+                                                        ((Map<?, ?>) tool.get("inputSchema"))
+                                                                .get("properties"))
+                                                .containsKey("project")
+                                        || String.valueOf(
+                                                        ((Map<?, ?>) tool.get("inputSchema"))
+                                                                .get("required"))
+                                                .contains("project"));
+        assertThat(refused.get("isError")).as("a project given is refused").isEqualTo(true);
+        assertThat(planner.seen)
+                .as("nothing reaches another project")
+                .noneMatch(seen -> seen.contains("/projects/other"));
+    }
+
+    // Harm: a refusal of the planner turned into something else, so the agent believes a wrong
+    // state.
+    @Test
+    void aPersonOnlyRefusalReachesTheAgentWithItsNameStatusAndBodyUnchanged() throws Exception {
+        planner.status = 403;
+        planner.body = "{\"title\":\"PersonOnly\",\"item\":\"story-a\",\"to\":\"Finished\"}";
+        McpSession session = session(Map.of("SignForPlanner", keys.signForPlanner()));
+
+        Map<?, ?> answer = result(session.handle(call(3, "getStory", Map.of("story", "story-a"))));
+
+        assertThat(answer.get("isError")).as("a tool error").isEqualTo(true);
+        assertThat(answer.get("structuredContent"))
+                .as("name, status and body as the planner sent them")
+                .isEqualTo(
+                        Json.parseDecimals(
+                                "{\"error\":\"PersonOnly\",\"parameters\":{\"status\":403,"
+                                        + "\"body\":"
+                                        + planner.body
+                                        + "}}"));
+    }
+
+    // Harm: a task without a certificate sending its call unsigned, or the refusal lost.
+    @Test
+    void aSigningRefusalIsAJsonRpcErrorNamingItAndNothingReachesThePlanner() throws Exception {
+        VarlinkServer.Method uncertified =
+                (parameters, replies) -> {
+                    throw new VarlinkException("org.fuin.porelo.Tasks1.TaskUncertified", Map.of());
+                };
+        McpSession session = session(Map.of("SignForPlanner", uncertified));
+
+        Map<?, ?> error = error(session.handle(call(4, "getStory", Map.of("story", "story-a"))));
+
+        assertThat(error.get("code").toString()).as("a JSON-RPC error").isEqualTo("-32603");
+        assertThat((String) error.get("message"))
+                .as("naming the daemon's refusal")
+                .contains("NOT_SIGNED")
+                .contains("TaskUncertified");
+        assertThat(planner.seen)
+                .as("no request but the listener's proof reaches the planner")
+                .allMatch(seen -> seen.startsWith("POST /proof "));
+    }
+
+    // Harm: a task's call signed under another task's name, or under a task of the same name in
+    // another project, which the daemon was never to give.
+    @ParameterizedTest
+    @ValueSource(strings = {"porelo-walk357_other", "porelo-other_coord", "coord"})
+    void aPrincipalNamingAnotherTaskIsRefusedAndNothingIsSent(String served) throws Exception {
+        McpSession session =
+                session(Map.of("SignForPlanner", keys.signForPlanner()), planner::address, served);
+
+        Map<?, ?> error = error(session.handle(call(5, "getStory", Map.of("story", "story-a"))));
+
+        assertThat((String) error.get("message"))
+                .as("names the principal and the task served")
+                .contains(PRINCIPAL)
+                .contains(served);
+        assertThat(planner.callers).as("no signed request reaches the planner").isEmpty();
+    }
+
+    // Harm: a faulty daemon's principal that reads as another project's task beside the container's
+    // own, filling the planner tools' project with it, or one that writes a line of its own into
+    // the
+    // log.
+    @ParameterizedTest
+    @ValueSource(
+            strings = {"task:my_app:t1", "task:my:app_t1", "task:my_app:t1\nporelo-mcp: forged"})
+    void aPrincipalBeyondPorelosNamesIsRefusedAndNothingIsSent(String principal) throws Exception {
+        McpSession session =
+                session(
+                        Map.of("SignForPlanner", keys.signForPlanner(() -> principal)),
+                        planner::address,
+                        "porelo-my_app_t1");
+
+        Map<?, ?> error = error(session.handle(call(6, "getStory", Map.of("story", "story-a"))));
+
+        assertThat((String) error.get("message"))
+                .as("refused as not signed, on one line")
+                .startsWith("NOT_SIGNED")
+                .doesNotContain("\n");
+        assertThat(planner.callers).as("no signed request reaches the planner").isEmpty();
+    }
+
+    // Harm: a planner started after the task never offered, or a stopped one taking the daemon's
+    // tools down with it.
+    @Test
+    void aPlannerStartedLaterIsOfferedAtTheNextListAndNoneRunningNamesNotRunning()
+            throws Exception {
+        Path runtime = Files.createTempDirectory(directory, "run");
+        PlannerCommandTest.owned(runtime);
+        Supplier<PlannerAddress> nothing =
+                () -> PlannerAddress.read(Map.of("XDG_RUNTIME_DIR", runtime.toString()));
+        java.util.concurrent.atomic.AtomicBoolean started =
+                new java.util.concurrent.atomic.AtomicBoolean();
+        McpSession session =
+                session(
+                        Map.of("SignForPlanner", keys.signForPlanner()),
+                        () -> started.get() ? planner.address() : nothing.get(),
+                        "porelo-walk357_coord");
+
+        List<Map<?, ?>> before = tools(session);
+        Map<?, ?> notRunning =
+                error(session.handle(call(6, "getStory", Map.of("story", "story-a"))));
+        started.set(true);
+        List<Map<?, ?>> after = tools(session);
+        started.set(false);
+        Map<?, ?> gone = error(session.handle(call(7, "getStory", Map.of("story", "story-a"))));
+        List<Map<?, ?>> afterGone = tools(session);
+
+        assertThat(before)
+                .as("the daemon's tools only, while no planner runs")
+                .anyMatch(tool -> tool.get("name").equals("Start"))
+                .noneMatch(tool -> tool.get("name").equals("getStory"));
+        assertThat((String) notRunning.get("message"))
+                .as("a planner call names NOT_RUNNING")
+                .contains("NOT_RUNNING");
+        assertThat(after)
+                .as("the planner's tools once it runs")
+                .anyMatch(tool -> tool.get("name").equals("getStory"));
+        assertThat((String) gone.get("message"))
+                .as("a planner gone since names NOT_RUNNING")
+                .contains("NOT_RUNNING");
+        assertThat(afterGone)
+                .as("the planner's tools absent again while it does not run")
+                .anyMatch(tool -> tool.get("name").equals("Start"))
+                .noneMatch(tool -> tool.get("name").equals("getStory"));
+    }
+
+    // Harm: a task's calls signed under one principal and then another, or under a name that is no
+    // task's, reaching the planner all the same.
+    @Test
+    void aPrincipalOfAnotherShapeOrOneThatChangesIsRefused() throws Exception {
+        java.util.concurrent.atomic.AtomicInteger signed =
+                new java.util.concurrent.atomic.AtomicInteger();
+        McpSession changing =
+                session(
+                        Map.of(
+                                "SignForPlanner",
+                                keys.signForPlanner(
+                                        () ->
+                                                signed.incrementAndGet() <= 2
+                                                        ? PRINCIPAL
+                                                        : "task:other357:coord")));
+        McpSession misshapen =
+                session(Map.of("SignForPlanner", keys.signForPlanner(() -> "coord")));
+
+        Map<?, ?> first = result(changing.handle(call(1, "getStory", Map.of("story", "story-a"))));
+        Map<?, ?> changed = error(changing.handle(call(2, "getStory", Map.of("story", "story-a"))));
+        Map<?, ?> shapeless =
+                error(misshapen.handle(call(3, "getStory", Map.of("story", "story-a"))));
+
+        assertThat(first.get("isError")).as("the first principal's call").isEqualTo(false);
+        assertThat((String) changed.get("message"))
+                .as("a principal other than the first is refused, naming it and the task served")
+                .contains("task:other357:coord")
+                .contains("porelo-walk357_coord");
+        assertThat((String) shapeless.get("message"))
+                .as("a principal of no task's shape is refused")
+                .contains("\"coord\"");
+        assertThat(planner.callers)
+                .as("only the first principal's two requests reach the planner")
+                .hasSize(2);
+    }
+
+    // Harm: an agent's call meant for the daemon sent to the planner, or the other way, when both
+    // use one name.
+    @Test
+    void aPlannerOperationNamedAsADaemonMethodOffersNoPlannerTool() throws Exception {
+        @SuppressWarnings("unchecked")
+        Map<String, Object> fixture =
+                (Map<String, Object>) Json.parseDecimals(PlannerCommandTest.description());
+        ((Map<String, Object>) fixture.get("paths"))
+                .put(
+                        "/projects/{project}/start",
+                        Map.of(
+                                "post",
+                                Map.of(
+                                        "operationId",
+                                        "Start",
+                                        "x-mcp",
+                                        true,
+                                        "parameters",
+                                        List.of(
+                                                Map.of(
+                                                        "name",
+                                                        "project",
+                                                        "in",
+                                                        "path",
+                                                        "required",
+                                                        true,
+                                                        "schema",
+                                                        Map.of("type", "string"))),
+                                        "responses",
+                                        Map.of("204", Map.of("description", "Empty")))));
+        planner.openApi = Json.write(fixture);
+        McpSession session = session(Map.of("SignForPlanner", keys.signForPlanner()));
+
+        List<Map<?, ?>> tools = tools(session);
+
+        assertThat(tools)
+                .as("the daemon's Start, once, and no planner tool")
+                .noneMatch(tool -> tool.get("name").equals("getStory"))
+                .filteredOn(tool -> tool.get("name").equals("Start"))
+                .hasSize(1);
+        assertThat(errors.toString(StandardCharsets.UTF_8))
+                .as("names the clash")
+                .contains("Start is named as a daemon method");
+    }
+
+    // Harm: every tool list held for as long as a listener on the planner's port does not answer.
+    @Test
+    @org.junit.jupiter.api.Timeout(30)
+    void aReadingThatHangsHoldsNoOtherLookAtTheTools() throws Exception {
+        planner.stalls = true;
+        McpSession session =
+                session(
+                        Map.of("SignForPlanner", keys.signForPlanner()),
+                        planner::address,
+                        "porelo-walk357_coord",
+                        LimitFactors.parse("services=0.2"));
+        Thread first = Thread.ofVirtual().start(() -> tools(session));
+        for (int i = 0;
+                i < 200 && planner.seen.stream().noneMatch(s -> s.startsWith("GET /openapi"));
+                i++) {
+            Thread.sleep(25);
+        }
+
+        long begun = System.nanoTime();
+        List<Map<?, ?>> meanwhile = tools(session);
+        java.time.Duration took = java.time.Duration.ofNanos(System.nanoTime() - begun);
+        first.join(20_000);
+
+        assertThat(planner.seen)
+                .as("the first look's reading reached the stalling listener")
+                .anyMatch(seen -> seen.startsWith("GET /openapi"));
+        assertThat(took).as("answered at once").isLessThan(java.time.Duration.ofSeconds(2));
+        assertThat(meanwhile)
+                .as("the daemon's tools meanwhile")
+                .anyMatch(tool -> tool.get("name").equals("Start"));
+    }
+
+    // Harm: an agent given SignForPlanner as a tool, and with it a task's signature over bytes of
+    // its own choosing, by one wrong marker of the daemon.
+    @Test
+    void signForPlannerIsNoToolEvenWhenTheDaemonMarksItForAgents() throws Exception {
+        String marked = tasks1Signing().replace(SIGN_FOR_PLANNER.split("\n")[2], "# x-mcp: true");
+        PrintStream err = new PrintStream(errors, true, StandardCharsets.UTF_8);
+
+        List<Tool> described = Main.toolsOf(marked, err);
+        List<Tool> offered = Main.withoutSigning(described, err);
+
+        assertThat(described)
+                .as("the fixture marks it")
+                .extracting(Tool::name)
+                .contains("SignForPlanner");
+        assertThat(offered).as("no tool").extracting(Tool::name).doesNotContain("SignForPlanner");
+        assertThat(errors.toString(StandardCharsets.UTF_8))
+                .as("named")
+                .contains("SignForPlanner is marked for agents");
+    }
+
+    private McpSession session(Map<String, VarlinkServer.Method> methods) throws Exception {
+        return session(methods, planner::address, "porelo-walk357_coord");
+    }
+
+    private McpSession session(
+            Map<String, VarlinkServer.Method> methods,
+            Supplier<PlannerAddress> address,
+            String task)
+            throws Exception {
+        return session(methods, address, task, LimitFactors.DEFAULT);
+    }
+
+    private McpSession session(
+            Map<String, VarlinkServer.Method> methods,
+            Supplier<PlannerAddress> address,
+            String task,
+            LimitFactors limits)
+            throws Exception {
+        Path at = Files.createTempDirectory(directory, "d");
+        StandInDaemon daemon = new StandInDaemon(at, tasks1Signing(), methods);
+        closing.add(daemon);
+        SocketDaemon socket = new SocketDaemon(daemon.socket());
+        TaskSigner signer = new TaskSigner(socket, task);
+        PrintStream err = new PrintStream(errors, true, StandardCharsets.UTF_8);
+        return new McpSession(
+                new TaskTools(
+                        Main.toolsOf(tasks1Signing(), err),
+                        socket,
+                        new PlannerClient(address, limits, Clock.systemUTC(), signer),
+                        signer,
+                        err),
+                "test");
+    }
+
+    static String call(int id, String tool, Map<String, Object> arguments) {
+        return Json.write(
+                Map.of(
+                        "jsonrpc",
+                        "2.0",
+                        "id",
+                        id,
+                        "method",
+                        "tools/call",
+                        "params",
+                        Map.of("name", tool, "arguments", arguments)));
+    }
+
+    @SuppressWarnings("unchecked")
+    static List<Map<?, ?>> tools(McpSession session) {
+        Map<?, ?> listed =
+                (Map<?, ?>)
+                        ((Map<?, ?>)
+                                        Json.parse(
+                                                session.handle(
+                                                        "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"tools/list\"}")))
+                                .get("result");
+        return (List<Map<?, ?>>) listed.get("tools");
+    }
+
+    @SuppressWarnings("unchecked")
+    static Map<?, ?> error(String answer) {
+        Map<String, Object> parsed = (Map<String, Object>) Json.parseDecimals(answer);
+        assertThat(parsed).as("an error: %s", answer).containsKey("error");
+        return (Map<?, ?>) parsed.get("error");
+    }
+
+    @SuppressWarnings("unchecked")
+    static Map<?, ?> result(String answer) {
+        Map<String, Object> parsed = (Map<String, Object>) Json.parseDecimals(answer);
+        assertThat(parsed).as("a result: %s", answer).containsKey("result");
+        return (Map<?, ?>) parsed.get("result");
+    }
+}

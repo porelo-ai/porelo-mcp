@@ -28,7 +28,92 @@ final class PlannerSignature {
 
     private static final String PROOF = "porelo-planner-proof-1";
 
+    /** The header of a request signed by a task's own key. */
+    static final String TASK_HEADER = "Porelo-Task-Signature";
+
+    /** The label of a request signed by a task's key: form 1's fields, under their own label. */
+    static final String TASK_REQUEST = "porelo-planner-task-request-1";
+
+    private static final String ARMOR_BEGIN = "-----BEGIN SSH SIGNATURE-----";
+
+    private static final String ARMOR_END = "-----END SSH SIGNATURE-----";
+
+    private static final byte[] SSHSIG_MAGIC = "SSHSIG".getBytes(StandardCharsets.US_ASCII);
+
     private PlannerSignature() {}
+
+    /**
+     * The bytes a task's key signs for a request: the fields of {@link #request} under {@value
+     * #TASK_REQUEST}, so no signature of one form passes as the other.
+     *
+     * @param method The method.
+     * @param target The raw request target as sent.
+     * @param host The {@code Host} header.
+     * @param contentType The {@code Content-Type} header, empty when absent.
+     * @param body The body's bytes, empty when absent.
+     * @param time The UTC time in seconds.
+     * @param nonce The 16 bytes of the nonce.
+     * @return The bytes to sign.
+     */
+    static byte[] taskRequest(
+            String method,
+            String target,
+            String host,
+            String contentType,
+            byte[] body,
+            long time,
+            byte[] nonce) {
+        return fields(TASK_REQUEST, method, target, host, contentType, body, time, nonce)
+                .toByteArray();
+    }
+
+    /**
+     * The header of a request signed by a task's key.
+     *
+     * @param time The UTC time in seconds, as signed.
+     * @param nonce The nonce, as signed.
+     * @param armored The SSHSIG as {@code ssh-keygen -Y sign} writes it.
+     * @return The header's value.
+     * @throws IllegalArgumentException When the signature is no armored SSHSIG.
+     */
+    static String taskHeader(long time, byte[] nonce, String armored) {
+        return TASK_REQUEST
+                + ";t="
+                + time
+                + ";n="
+                + base64(nonce)
+                + ";s="
+                + base64(sshsig(armored));
+    }
+
+    /**
+     * The blob of an armored SSHSIG.
+     *
+     * @param armored The signature as {@code ssh-keygen -Y sign} writes it.
+     * @return Its bytes.
+     * @throws IllegalArgumentException When it is no armored SSHSIG.
+     */
+    static byte[] sshsig(String armored) {
+        final String text = armored.strip();
+        if (!text.startsWith(ARMOR_BEGIN) || !text.endsWith(ARMOR_END)) {
+            throw new IllegalArgumentException("the signature is no armored SSH signature");
+        }
+        final String inner =
+                text.substring(ARMOR_BEGIN.length(), text.length() - ARMOR_END.length())
+                        .replaceAll("\\s", "");
+        final byte[] blob;
+        try {
+            blob = Base64.getDecoder().decode(inner);
+        } catch (IllegalArgumentException ex) {
+            throw new IllegalArgumentException("the signature's armor holds no base64", ex);
+        }
+        if (blob.length < SSHSIG_MAGIC.length
+                || !MessageDigest.isEqual(
+                        java.util.Arrays.copyOf(blob, SSHSIG_MAGIC.length), SSHSIG_MAGIC)) {
+            throw new IllegalArgumentException("the signature is no SSHSIG");
+        }
+        return blob;
+    }
 
     /**
      * The header of a signed request.
@@ -52,14 +137,8 @@ final class PlannerSignature {
             byte[] body,
             long time,
             byte[] nonce) {
-        final ByteArrayOutputStream form = labeled(REQUEST);
-        field(form, method.getBytes(StandardCharsets.US_ASCII));
-        field(form, target.getBytes(StandardCharsets.UTF_8));
-        field(form, host.getBytes(StandardCharsets.UTF_8));
-        field(form, contentType.getBytes(StandardCharsets.UTF_8));
-        field(form, sha256(body));
-        field(form, Long.toString(time).getBytes(StandardCharsets.US_ASCII));
-        field(form, nonce);
+        final ByteArrayOutputStream form =
+                fields(REQUEST, method, target, host, contentType, body, time, nonce);
         return REQUEST
                 + ";t="
                 + time
@@ -125,6 +204,26 @@ final class PlannerSignature {
      */
     static String base64(byte[] bytes) {
         return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
+    }
+
+    private static ByteArrayOutputStream fields(
+            String label,
+            String method,
+            String target,
+            String host,
+            String contentType,
+            byte[] body,
+            long time,
+            byte[] nonce) {
+        final ByteArrayOutputStream form = labeled(label);
+        field(form, method.getBytes(StandardCharsets.US_ASCII));
+        field(form, target.getBytes(StandardCharsets.UTF_8));
+        field(form, host.getBytes(StandardCharsets.UTF_8));
+        field(form, contentType.getBytes(StandardCharsets.UTF_8));
+        field(form, sha256(body));
+        field(form, Long.toString(time).getBytes(StandardCharsets.US_ASCII));
+        field(form, nonce);
+        return form;
     }
 
     private static ByteArrayOutputStream labeled(String label) {

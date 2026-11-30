@@ -50,6 +50,66 @@ final class OpenApiTools {
             tools = List.copyOf(tools);
             operations = List.copyOf(operations);
         }
+
+        /**
+         * Only the operations that take a path argument of the given name, the argument taken out
+         * of each tool's input, since the caller fills it and the agent never names it.
+         *
+         * @param argument The path argument's name.
+         * @return The operations that take it, without it in their tools.
+         */
+        Description fixing(String argument) {
+            final List<Tool> kept = new ArrayList<>();
+            final List<Operation> routed = new ArrayList<>();
+            for (final Operation operation : operations) {
+                if (!operation.pathArguments().contains(argument)) {
+                    continue;
+                }
+                final Tool tool =
+                        tools.stream()
+                                .filter(each -> each.name().equals(operation.id()))
+                                .findFirst()
+                                .orElseThrow(
+                                        () ->
+                                                new IllegalArgumentException(
+                                                        "no tool for the operation "
+                                                                + operation.id()));
+                final Map<String, Object> input = new LinkedHashMap<>(tool.inputSchema());
+                if (input.get("properties") instanceof Map<?, ?> properties) {
+                    final Map<Object, Object> left = new LinkedHashMap<>(properties);
+                    left.remove(argument);
+                    input.put("properties", left);
+                }
+                if (input.get("required") instanceof List<?> required) {
+                    final List<Object> left = new ArrayList<>(required);
+                    left.remove(argument);
+                    if (left.isEmpty()) {
+                        input.remove("required");
+                    } else {
+                        input.put("required", left);
+                    }
+                }
+                kept.add(
+                        new Tool(
+                                tool.name(),
+                                tool.method(),
+                                tool.description(),
+                                input,
+                                tool.outputSchema()));
+                final List<String> required = new ArrayList<>(operation.requiredArguments());
+                required.remove(argument);
+                routed.add(
+                        new Operation(
+                                operation.id(),
+                                operation.method(),
+                                operation.path(),
+                                operation.pathArguments(),
+                                operation.queryArguments(),
+                                operation.body(),
+                                required));
+            }
+            return new Description(kept, routed);
+        }
     }
 
     /**

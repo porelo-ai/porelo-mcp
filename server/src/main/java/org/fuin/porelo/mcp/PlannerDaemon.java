@@ -5,6 +5,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.StringJoiner;
+import java.util.function.Supplier;
 import org.fuin.porelo.wire.Json;
 import org.fuin.porelo.wire.JsonException;
 import org.fuin.porelo.wire.varlink.VarlinkException;
@@ -17,8 +18,30 @@ final class PlannerDaemon implements Daemon {
     private final Planner planner;
     private final Map<String, OpenApiTools.Operation> operations = new LinkedHashMap<>();
 
+    /** The path argument a task's process fills from its principal. */
+    static final String PROJECT = "project";
+
+    private final @Nullable Supplier<@Nullable String> project;
+
     PlannerDaemon(Planner planner, OpenApiTools.Description description) {
+        this(planner, description, null);
+    }
+
+    /**
+     * Forwards the operations of a description, each call's {@value #PROJECT} filled by the caller
+     * and never taken from the agent.
+     *
+     * @param planner The planner.
+     * @param description Its operations.
+     * @param project The project every call names, or {@code null} to take it from the agent; it
+     *     gives {@code null} while the project is not known.
+     */
+    PlannerDaemon(
+            Planner planner,
+            OpenApiTools.Description description,
+            @Nullable Supplier<@Nullable String> project) {
         this.planner = planner;
+        this.project = project;
         for (final OpenApiTools.Operation operation : description.operations()) {
             if (operations.put(operation.id(), operation) != null) {
                 throw new IllegalArgumentException("Duplicate operationId: " + operation.id());
@@ -39,7 +62,7 @@ final class PlannerDaemon implements Daemon {
         if (operation == null) {
             throw invalid("method", "Unknown operationId: " + method);
         }
-        final Planner.Request request = request(operation, parameters);
+        final Planner.Request request = request(operation, filled(parameters));
         final Planner.Answer answer;
         try {
             answer = planner.call(request);
@@ -72,6 +95,24 @@ final class PlannerDaemon implements Daemon {
         final Map<String, Object> wrapped = new LinkedHashMap<>();
         wrapped.put("result", body);
         return wrapped;
+    }
+
+    /** The agent's arguments, with the project filled in when the caller fixes it. */
+    private Map<String, Object> filled(Map<String, Object> parameters) {
+        if (project == null) {
+            return parameters;
+        }
+        if (parameters.containsKey(PROJECT)) {
+            throw invalid(PROJECT, "Unknown argument");
+        }
+        final @Nullable String named = project.get();
+        if (named == null) {
+            throw new VarlinkException(
+                    Planner.Reason.NOT_SIGNED + ": the task's project is not known yet");
+        }
+        final Map<String, Object> filled = new LinkedHashMap<>(parameters);
+        filled.put(PROJECT, named);
+        return filled;
     }
 
     private static Planner.Request request(
