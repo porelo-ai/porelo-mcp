@@ -50,6 +50,9 @@ final class StandInPlanner implements AutoCloseable {
     /** The body it answers a signed request with; the request's own body when {@code null}. */
     volatile String body = "{\"ok\":true}";
 
+    /** The Retry-After header it sends with a signed request's answer, or {@code null} for none. */
+    volatile String retryAfter;
+
     /** The description it answers {@code GET /openapi} with, or {@code null} to answer as any. */
     volatile String openApi;
 
@@ -236,6 +239,10 @@ final class StandInPlanner implements AutoCloseable {
                             PlannerSignature.ANSWER_HEADER,
                             PlannerSignature.answer(
                                     signsAnswers ? token : token + "x", nonce, code, bytes));
+        }
+        final String retry = retryAfter;
+        if (nonce != null && retry != null) {
+            exchange.getResponseHeaders().set("Retry-After", retry);
         }
         exchange.getResponseHeaders().set("Content-Type", "application/json");
         exchange.sendResponseHeaders(code, bytes.length == 0 ? -1 : bytes.length);

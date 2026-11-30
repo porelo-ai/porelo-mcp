@@ -83,6 +83,51 @@ class PlannerCommandTest {
         }
     }
 
+    // Harm: an agent told a timeout or a bare failure while the Porelo-Vault is locked retries
+    // blind or gives up instead of waiting for the person's unlock.
+    @Test
+    void aWriteWhileTheVaultIsLockedReachesTheAgentAsVaultLockedWithTheBodyWhole()
+            throws Exception {
+        final String problem = PlannerDaemonTest.answer("vault-locked.json");
+        final Object body =
+                Json.parseDecimals(PlannerDaemonTest.answer("set-story-text.request.json"));
+        try (StandInPlanner planner = new StandInPlanner(TOKEN)) {
+            planner.openApi = description();
+            planner.status = 503;
+            planner.retryAfter = "30";
+            planner.body = problem;
+
+            final Ran ran =
+                    run(
+                            runtime(parent, planner.port()),
+                            request(
+                                    1,
+                                    "tools/call",
+                                    Map.of(
+                                            "name",
+                                            "setStoryText",
+                                            "arguments",
+                                            Map.of(
+                                                    "project", "sample", "story", "story-a", "body",
+                                                    body))));
+
+            assertThat(result(ran.answers.get(0)).get("isError"))
+                    .as("a tool error, not a timeout: %s", ran.err)
+                    .isEqualTo(true);
+            assertThat(result(ran.answers.get(0)).get("structuredContent"))
+                    .as("named VaultLocked, with the status and the body as it came")
+                    .isEqualTo(
+                            Json.parseDecimals(
+                                    "{\"error\":\"VaultLocked\",\"parameters\":{\"status\":503,\"body\":"
+                                            + problem
+                                            + "}}"));
+            assertThat(planner.seen)
+                    .as("the refused call was the write itself")
+                    .anyMatch(
+                            line -> line.startsWith("PUT /projects/sample/stories/story-a/text "));
+        }
+    }
+
     // Harm: the planner's own answer reshaped by rules meant for the daemon's run results.
     @Test
     void aPlannerAnswerNamedResultIsShownWholeAsItCame() throws Exception {
@@ -154,7 +199,7 @@ class PlannerCommandTest {
                 }
             }
         }
-        assertThat(meant).as("the fixture marks operations for agents").hasSize(31);
+        assertThat(meant).as("the fixture marks operations for agents").hasSize(32);
         return meant;
     }
 

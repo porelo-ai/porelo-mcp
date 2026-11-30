@@ -1,0 +1,1 @@
+{"type":"urn:porelo-planner:VaultLocked","title":"VaultLocked","status":503,"detail":"The Porelo-Vault is locked; the write waits for the person to unlock it","instance":"/projects/sample/stories/story-a/text","parameters":{"retryAfter":30}}

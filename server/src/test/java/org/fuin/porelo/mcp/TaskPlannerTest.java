@@ -97,6 +97,38 @@ class TaskPlannerTest {
                 .noneMatch(seen -> seen.contains(PlannerSignature.HEADER + "="));
     }
 
+    // Harm: an agent on a task's socket told a timeout or a bare failure while the Porelo-Vault is
+    // locked retries blind or gives up instead of waiting for the person's unlock.
+    @Test
+    void aWriteWhileTheVaultIsLockedReachesTheTaskAsVaultLockedWithTheBodyWhole() throws Exception {
+        String problem = PlannerDaemonTest.answer("vault-locked.json");
+        Object body = Json.parseDecimals(PlannerDaemonTest.answer("set-story-text.request.json"));
+        planner.status = 503;
+        planner.retryAfter = "30";
+        planner.body = problem;
+        McpSession session = session(Map.of("SignForPlanner", keys.signForPlanner()));
+
+        Map<?, ?> answer =
+                result(
+                        session.handle(
+                                call(1, "setStoryText", Map.of("story", "story-a", "body", body))));
+
+        assertThat(answer.get("isError"))
+                .as("a tool error, not a timeout: %s", answer)
+                .isEqualTo(true);
+        assertThat(answer.get("structuredContent"))
+                .as("named VaultLocked, with the status and the body as it came")
+                .isEqualTo(
+                        Json.parseDecimals(
+                                "{\"error\":\"VaultLocked\",\"parameters\":{\"status\":503,\"body\":"
+                                        + problem
+                                        + "}}"));
+        assertThat(planner.callers).as("signed by the task").contains(PRINCIPAL);
+        assertThat(planner.seen)
+                .as("the refused call was the write itself, to the principal's project")
+                .anyMatch(seen -> seen.startsWith("PUT /projects/walk357/stories/story-a/text "));
+    }
+
     // Harm: an agent choosing the project its task's calls go to.
     @Test
     void noPlannerToolTakesAProjectAndOneGivenIsRefused() throws Exception {
@@ -112,7 +144,7 @@ class TaskPlannerTest {
                                         Map.of("story", "story-a", "project", "other"))));
 
         assertThat(tools)
-                .as("the daemon's tools and the planner's 31")
+                .as("the daemon's tools and the planner's 32")
                 .anyMatch(tool -> tool.get("name").equals("getStory"))
                 .anyMatch(tool -> tool.get("name").equals("Start"));
         java.util.Set<String> daemons =
@@ -121,7 +153,7 @@ class TaskPlannerTest {
                         .collect(java.util.stream.Collectors.toSet());
         List<Map<?, ?>> planned =
                 tools.stream().filter(tool -> !daemons.contains(tool.get("name"))).toList();
-        assertThat(planned).as("the planner's 31 operations").hasSize(31);
+        assertThat(planned).as("the planner's 32 operations").hasSize(32);
         assertThat(planned)
                 .as("no planner tool's arguments name a project")
                 .noneMatch(
