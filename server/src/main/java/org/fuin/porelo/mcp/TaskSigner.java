@@ -60,7 +60,8 @@ final class TaskSigner implements PlannerClient.Signer {
                         request.contentType(),
                         request.body(),
                         request.time(),
-                        request.nonce());
+                        request.nonce(),
+                        address.token());
         final Map<String, Object> reply;
         try {
             reply = daemon.call(METHOD, Map.of("bytes", Base64.getEncoder().encodeToString(bytes)));

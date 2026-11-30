@@ -1,0 +1,2 @@
+title: 'A task''s planner request is signed for the one planner run it goes to: its signed form ends with a digest of that run''s token, so a signature replayed at a planner started anew is refused.'
+type: changed

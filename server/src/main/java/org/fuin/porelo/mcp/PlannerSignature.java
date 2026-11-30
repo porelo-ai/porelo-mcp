@@ -38,13 +38,17 @@ final class PlannerSignature {
 
     private static final String ARMOR_END = "-----END SSH SIGNATURE-----";
 
+    /** The label of a planner run's digest, which the task form ends with. */
+    static final String RUN = "porelo-planner-run-1";
+
     private static final byte[] SSHSIG_MAGIC = "SSHSIG".getBytes(StandardCharsets.US_ASCII);
 
     private PlannerSignature() {}
 
     /**
      * The bytes a task's key signs for a request: the fields of {@link #request} under {@value
-     * #TASK_REQUEST}, so no signature of one form passes as the other.
+     * #TASK_REQUEST}, so no signature of one form passes as the other, and then the digest of the
+     * planner run's token, which is never sent: a signature made for one run fails at the next.
      *
      * @param method The method.
      * @param target The raw request target as sent.
@@ -53,6 +57,7 @@ final class PlannerSignature {
      * @param body The body's bytes, empty when absent.
      * @param time The UTC time in seconds.
      * @param nonce The 16 bytes of the nonce.
+     * @param token The token of the planner run the request goes to, from its address file.
      * @return The bytes to sign.
      */
     static byte[] taskRequest(
@@ -62,9 +67,19 @@ final class PlannerSignature {
             String contentType,
             byte[] body,
             long time,
-            byte[] nonce) {
-        return fields(TASK_REQUEST, method, target, host, contentType, body, time, nonce)
-                .toByteArray();
+            byte[] nonce,
+            String token) {
+        final ByteArrayOutputStream form =
+                fields(TASK_REQUEST, method, target, host, contentType, body, time, nonce);
+        field(form, run(token));
+        return form.toByteArray();
+    }
+
+    /** The digest that names one planner run by its token, under a label of its own. */
+    private static byte[] run(String token) {
+        final ByteArrayOutputStream run = labeled(RUN);
+        run.writeBytes(token.getBytes(StandardCharsets.UTF_8));
+        return sha256(run.toByteArray());
     }
 
     /**

@@ -45,7 +45,8 @@ class PlannerSignatureTest {
                 .isEqualTo("i_GGT6A769tJy81GkQoj2SAFmcJafS8Wu8ik66-BsOA");
     }
 
-    // Harm: a task's request the planner refuses, or one whose signature could pass as form 1's.
+    // Harm: a task's request the planner refuses, one whose signature could pass as form 1's, or
+    // one signed for one planner run that a later run takes.
     @Test
     void theTaskRequestFormAndHeaderEqualThePlannersTaskVector() throws Exception {
         final java.util.Map<?, ?> vector;
@@ -69,13 +70,30 @@ class PlannerSignatureTest {
                         (String) request.get("contentType"),
                         ((String) request.get("body")).getBytes(StandardCharsets.UTF_8),
                         time,
-                        nonce);
+                        nonce,
+                        (String) vector.get("plannerToken"));
+        final java.util.Map<?, ?> other = (java.util.Map<?, ?>) vector.get("otherRun");
+        final byte[] otherForm =
+                PlannerSignature.taskRequest(
+                        (String) request.get("method"),
+                        (String) request.get("target"),
+                        (String) request.get("host"),
+                        (String) request.get("contentType"),
+                        ((String) request.get("body")).getBytes(StandardCharsets.UTF_8),
+                        time,
+                        nonce,
+                        (String) other.get("plannerToken"));
         final String header =
                 PlannerSignature.taskHeader(time, nonce, (String) vector.get("sshsigArmored"));
 
         assertThat(java.util.HexFormat.of().formatHex(form))
                 .as("the signed bytes, byte for byte")
                 .isEqualTo(vector.get("formHex"));
+        assertThat(java.util.HexFormat.of().formatHex(otherForm))
+                .as(
+                        "the same request for another planner run, byte for byte, so no signature passes both")
+                .isEqualTo(other.get("formHex"))
+                .isNotEqualTo(vector.get("formHex"));
         assertThat(PlannerSignature.TASK_HEADER + ": " + header)
                 .as("the header")
                 .isEqualTo(vector.get("header"));

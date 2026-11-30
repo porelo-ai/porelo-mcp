@@ -246,6 +246,9 @@ window does, and for a task signed by the task's own key, which only `porelod` h
   its bytes: the method, the raw request target, `Host`, `Content-Type` (empty when absent), the SHA-256 of the body,
   the time in UTC seconds in decimal and the 16-byte nonce. These are form 1's fields under their own label, so no
   signature of one form passes as the other.
+  - An eighth field names the planner run: the SHA-256 of `porelo-planner-run-1`, a zero byte and the UTF-8 bytes of
+    the token in `planner.json`. It is never sent. A signature made for one run fails at the next, whose token
+    differs, even on the same port within the time window; that planner answers `401`, and the file is read again.
   - It calls `SignForPlanner(bytes: string) -> (signature: string, principal: string)` with the standard base64 of
     those bytes (at most 4 KiB). `porelod` refuses bytes without the label, signs in the namespace `porelo-planner`
     with the task's key and certificate, and answers the armored SSHSIG, which carries the certificate, and the

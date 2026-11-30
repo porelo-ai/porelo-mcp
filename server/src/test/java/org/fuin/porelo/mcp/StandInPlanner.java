@@ -192,7 +192,8 @@ final class StandInPlanner implements AutoCloseable {
                         type == null ? "" : type,
                         received,
                         Long.parseLong(signed.group(1)),
-                        nonce);
+                        nonce,
+                        token);
         final String armored =
                 "-----BEGIN SSH SIGNATURE-----\n"
                         + Base64.getMimeEncoder(70, "\n".getBytes(StandardCharsets.US_ASCII))

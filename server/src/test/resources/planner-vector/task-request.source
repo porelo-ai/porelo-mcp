@@ -1,1 +1,1 @@
-The task request vector of porelo-planner commit 5c4637be (TaskSignatureTest), trimmed to what the tests read, from its hand-over's vector.json, sha256 47b7319e16d610d62f2c7725c8ff926197573d83d18ac84b31b27af0ce427845.
+The task request vector of porelo-planner's run-bound task form (vector.json of its hand-over), trimmed to the request, the form, the signature, the header, the principal and both runs' tokens and forms; sha256 dccb5ac673dac3fb9151ceb19cc099616e0884bd70326f5220225fd6235212cf.
