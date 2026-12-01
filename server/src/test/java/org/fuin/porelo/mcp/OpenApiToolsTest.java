@@ -160,6 +160,9 @@ class OpenApiToolsTest {
         }
         for (String lead : List.of("covers", "whatMustBeTrue")) {
             assertThat(members).as("the story's lead %s", lead).containsKey(lead);
+            assertThat(String.valueOf(request.get("required")))
+                    .as("a write that leaves the lead %s as it is", lead)
+                    .doesNotContain(lead);
             assertThat(resolve(input, object(members.get(lead))).get("type"))
                     .as("a text that null never removes, the lead %s", lead)
                     .isEqualTo("string");
