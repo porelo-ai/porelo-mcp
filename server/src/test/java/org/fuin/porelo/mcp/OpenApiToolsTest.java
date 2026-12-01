@@ -51,7 +51,7 @@ class OpenApiToolsTest {
         assertThat(tools.stream().map(value -> object(value).get("name")))
                 .as("tools/list follows x-mcp without a handwritten operation list")
                 .containsExactlyElementsOf(allowed)
-                .doesNotContain("proveToken");
+                .doesNotContain("proveToken", "putProject", "deleteProject");
         assertThat(described.tools())
                 .as("each call uses the operationId")
                 .allSatisfy(
@@ -143,10 +143,11 @@ class OpenApiToolsTest {
                 .isEqualTo(List.of("string", "null"));
     }
 
-    // Harm: the tool lacks a story's sections or a part that null removes, so an agent cannot
-    // rewrite or remove them, or its client refuses the null before the planner sees it.
+    // Harm: the tool lacks a story's sections, its two leads or a part that null removes, so an
+    // agent cannot rewrite or remove them, or its client refuses the null before the planner sees
+    // it.
     @Test
-    void setStoryTextTakesAStorysSectionsAndItsFourKnownParts() throws Exception {
+    void setStoryTextTakesAStorysSectionsItsLeadsAndItsFourKnownParts() throws Exception {
         Map<String, Object> input = tools().get("setStoryText").inputSchema();
         Map<String, Object> request =
                 resolve(input, object(object(input.get("properties")).get("body")));
@@ -156,6 +157,12 @@ class OpenApiToolsTest {
             assertThat(resolve(input, object(members.get(part))).get("type"))
                     .as("a text, or null that removes the part %s", part)
                     .isEqualTo(List.of("string", "null"));
+        }
+        for (String lead : List.of("covers", "whatMustBeTrue")) {
+            assertThat(members).as("the story's lead %s", lead).containsKey(lead);
+            assertThat(resolve(input, object(members.get(lead))).get("type"))
+                    .as("a text that null never removes, the lead %s", lead)
+                    .isEqualTo("string");
         }
         assertThat(members).as("a section named by its heading").containsKey("sections");
         Map<String, Object> sections = resolve(input, object(members.get("sections")));
