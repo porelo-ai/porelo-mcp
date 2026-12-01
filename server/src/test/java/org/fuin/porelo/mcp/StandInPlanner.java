@@ -44,6 +44,12 @@ final class StandInPlanner implements AutoCloseable {
     /** Whether it sends the head of its answer to a signed request and then stops sending. */
     volatile boolean stalls;
 
+    /** Whether it takes a signed request and never answers it, holding the connection. */
+    volatile boolean silent;
+
+    /** Whether it takes a signed request and closes the connection without an answer. */
+    volatile boolean drops;
+
     /** The status and body it answers a signed request with. */
     volatile int status = 200;
 
@@ -148,6 +154,18 @@ final class StandInPlanner implements AutoCloseable {
                     answer(exchange, null, 401, new byte[0]);
                     return;
                 }
+            }
+            if (silent) {
+                try {
+                    Thread.sleep(60_000);
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                }
+                return;
+            }
+            if (drops) {
+                // Closed without a status line: the client sees the connection end unanswered.
+                return;
             }
             if (stalls) {
                 exchange.sendResponseHeaders(200, 100);

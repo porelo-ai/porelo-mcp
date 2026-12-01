@@ -5,6 +5,7 @@ import java.io.IOException;
 import java.net.ConnectException;
 import java.net.URI;
 import java.net.http.HttpClient;
+import java.net.http.HttpConnectTimeoutException;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.ByteBuffer;
@@ -41,8 +42,11 @@ final class PlannerClient implements Planner {
     /** How long one reading request may take, before the services factor. */
     static final Duration READ = Duration.ofSeconds(30);
 
-    /** How long one writing request may take, before the services factor. */
-    static final Duration WRITE = Duration.ofMinutes(2);
+    /**
+     * How long one writing request may take, before the services factor: a board change over a
+     * large board takes the planner minutes, and a write cut off has an unknown outcome.
+     */
+    static final Duration WRITE = Duration.ofMinutes(10);
 
     /** How long a proof may take, before the services factor: a planner still starting is slow. */
     static final Duration PROOF = Duration.ofSeconds(60);
@@ -330,10 +334,13 @@ final class PlannerClient implements Planner {
         final HttpResponse<byte[]> response;
         try {
             response = exchange(builder.build(), limit, MOST);
-        } catch (TimeoutException ex) {
-            throw unreachable(address, "did not answer in time", ex);
-        } catch (IOException ex) {
+        } catch (ConnectException | HttpConnectTimeoutException ex) {
+            // No connection, so nothing was sent.
             throw unreachable(address, ex.getMessage(), ex);
+        } catch (TimeoutException | IOException ex) {
+            // Sent, or being sent, to the listener that just proved the token, or answered too
+            // largely to read: it may have carried it out.
+            throw noAnswer(address, request, limit, ex);
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
             throw unreachable(address, "the call was interrupted", ex);
@@ -427,6 +434,28 @@ final class PlannerClient implements Planner {
         return new Unavailable(
                 Reason.UNREACHABLE,
                 "the planner on port " + address.port() + " " + (why == null ? "failed" : why),
+                cause);
+    }
+
+    private static Unavailable noAnswer(
+            PlannerAddress address, Request request, Duration limit, Exception cause) {
+        return new Unavailable(
+                Reason.NO_ANSWER,
+                "the planner on port "
+                        + address.port()
+                        + " got "
+                        + request.method()
+                        + " "
+                        + request.target()
+                        + " but gave no answer it can read within "
+                        + limit.toSeconds()
+                        + " s ("
+                        + (cause instanceof TimeoutException
+                                ? "timed out"
+                                : cause.getMessage() == null
+                                        ? cause.getClass().getSimpleName()
+                                        : cause.getMessage())
+                        + "); it may still carry it out: read what it holds before sending it again",
                 cause);
     }
 

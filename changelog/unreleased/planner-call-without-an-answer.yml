@@ -1,0 +1,2 @@
+title: 'A planner call that may have reached the planner but got no answer it can read fails as NO_ANSWER, saying the planner may still carry it out and the caller reads before sending it again; UNREACHABLE stays for no connection. A planner write waits 10 minutes times the services factor instead of 2.'
+type: changed

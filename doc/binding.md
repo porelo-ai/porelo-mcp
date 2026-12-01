@@ -212,7 +212,7 @@ window does, and for a task signed by the task's own key, which only `porelod` h
   |---|---|
   | the proof | 60 seconds |
   | a read (`GET`) | 30 seconds |
-  | a write (`POST`, `PUT`, `DELETE`) | 2 minutes |
+  | a write (`POST`, `PUT`, `DELETE`) | 10 minutes |
 
 ## The person's planner's operations
 
@@ -235,6 +235,10 @@ window does, and for a task signed by the task's own key, which only `porelod` h
 - A planner that is not running, or that cannot be proved or believed, is named on standard error at start with its
   reason (`NOT_RUNNING`, `ADDRESS_REFUSED`, `PROOF_REFUSED`, ...), and the client is offered no tools; a call that finds
   it gone later is a JSON-RPC error (`-32603`) naming the reason.
+- A request that may have reached the planner but got no answer within its limit, lost its connection before one, or
+  was answered with more than 16 MiB, fails as `NO_ANSWER`: the planner may still carry it out, so the caller reads
+  what it holds before sending the request again. `UNREACHABLE` means no connection was made.
+  porelo-mcp never sends a request again itself, except after a `401` to a planner started anew.
 
 ## The planner on a task's socket
 

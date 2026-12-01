@@ -148,10 +148,108 @@ class PlannerClientTest {
 
         assertThat(reason(client, new Planner.Request("GET", "/projects", null)))
                 .as("a body that never ends")
-                .isEqualTo(Planner.Reason.UNREACHABLE);
+                .isEqualTo(Planner.Reason.NO_ANSWER);
         assertThat(java.time.Duration.ofNanos(System.nanoTime() - started))
                 .as("ended near its 3 s limit, not held")
                 .isLessThan(java.time.Duration.ofSeconds(20));
+    }
+
+    // Harm: a request the planner may still carry out reported as never having reached it, so
+    // the agent sends it again and the board gets it twice.
+    @Test
+    void aRequestLeftUnansweredSaysThePlannerMayStillCarryItOut() throws Exception {
+        final StandInPlanner planner = planner(TOKEN);
+        planner.silent = true;
+        final PlannerClient client =
+                new PlannerClient(
+                        planner::address, LimitFactors.parse("services=0.1"), Clock.systemUTC());
+        final long started = System.nanoTime();
+
+        final Planner.Unavailable failed =
+                unavailable(client, new Planner.Request("GET", "/projects/p", null));
+
+        assertThat(failed.reason())
+                .as("a request left unanswered")
+                .isEqualTo(Planner.Reason.NO_ANSWER);
+        assertThat(failed.getMessage())
+                .as("the words tell the caller to read before sending again")
+                .contains("may still carry it out", "read what it holds");
+        assertThat(java.time.Duration.ofNanos(System.nanoTime() - started))
+                .as("a read ends near its 3 s, a tenth of 30 seconds")
+                .isLessThan(java.time.Duration.ofSeconds(10));
+    }
+
+    // Harm: the same, when the connection ends after the planner took the request; or
+    // porelo-mcp sending the write a second time itself.
+    @Test
+    void aConnectionThatEndsWithoutAnAnswerSaysThePlannerMayStillCarryItOut() throws Exception {
+        final StandInPlanner planner = planner(TOKEN);
+        planner.drops = true;
+
+        assertThat(
+                        reason(
+                                client(planner::address),
+                                new Planner.Request("POST", "/projects/p/changes", "{}")))
+                .as("a connection closed after the request, unanswered")
+                .isEqualTo(Planner.Reason.NO_ANSWER);
+        assertThat(planner.seen)
+                .as("the write was sent once, never again")
+                .filteredOn(line -> line.startsWith("POST /projects/p/changes "))
+                .hasSize(1);
+    }
+
+    // Harm: a write the planner carried out, answered too largely to read, reported as never sent,
+    // so the agent sends it again.
+    @Test
+    void aWriteAnsweredTooLargelyToReadSaysThePlannerMayHaveCarriedItOut() throws Exception {
+        final StandInPlanner planner = planner(TOKEN);
+        planner.body = "x".repeat(PlannerClient.MOST + 1);
+
+        assertThat(
+                        reason(
+                                client(planner::address),
+                                new Planner.Request("POST", "/projects/p/changes", "{}")))
+                .as("a write whose answer passes the bound")
+                .isEqualTo(Planner.Reason.NO_ANSWER);
+    }
+
+    // Harm: a slow board write cut off while the planner still works on it, its outcome unknown.
+    @Test
+    void aWriteWaitsTenMinutesTimesTheFactor() throws Exception {
+        final StandInPlanner planner = planner(TOKEN);
+        planner.silent = true;
+        final PlannerClient client =
+                new PlannerClient(
+                        planner::address, LimitFactors.parse("services=0.1"), Clock.systemUTC());
+        final AtomicReference<Planner.Unavailable> ended = new AtomicReference<>();
+        final Thread call =
+                Thread.ofVirtual()
+                        .start(
+                                () ->
+                                        ended.set(
+                                                unavailable(
+                                                        client,
+                                                        new Planner.Request(
+                                                                "POST",
+                                                                "/projects/p/changes",
+                                                                "{}"))));
+
+        call.join(java.time.Duration.ofSeconds(15));
+        final boolean waiting = call.isAlive();
+        planner.close();
+        call.join(java.time.Duration.ofSeconds(20));
+
+        assertThat(waiting)
+                .as("a write still waits after 15 s of its 60 s, a tenth of 10 minutes")
+                .isTrue();
+        assertThat(ended.get()).as("the write ends once the planner is gone").isNotNull();
+        assertThat(ended.get().reason())
+                .as("a write whose connection ended unanswered")
+                .isEqualTo(Planner.Reason.NO_ANSWER);
+        assertThat(planner.seen)
+                .as("the write was sent once, never again")
+                .filteredOn(line -> line.startsWith("POST /projects/p/changes "))
+                .hasSize(1);
     }
 
     // Harm: the person's signed request sent to another host than the planner's.
@@ -224,11 +322,15 @@ class PlannerClientTest {
     }
 
     private Planner.Reason reason(PlannerClient client, Planner.Request request) {
+        return unavailable(client, request).reason();
+    }
+
+    private Planner.Unavailable unavailable(PlannerClient client, Planner.Request request) {
         final Planner.Unavailable failed =
                 catchThrowableOfType(Planner.Unavailable.class, () -> client.call(request));
         assertThat(failed).as("the call fails").isNotNull();
         assertThat(failed.getMessage()).as("the words of a failure").doesNotContain(TOKEN, OTHER);
-        return failed.reason();
+        return failed;
     }
 
     private static void assertNoToken(StandInPlanner planner) {

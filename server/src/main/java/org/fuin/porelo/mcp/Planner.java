@@ -58,8 +58,14 @@ public interface Planner {
         NOT_ACCEPTED,
         /** An answer's {@code Porelo-Answer} did not hold. */
         ANSWER_FORGED,
-        /** The connection broke or timed out, or the answer was larger than a planner sends. */
+        /** No connection was made: the request was not sent. */
         UNREACHABLE,
+        /**
+         * The request may have reached the planner, but no answer came within its limit, the
+         * connection broke before one, or the answer was larger than a planner sends: the planner
+         * may still carry it out.
+         */
+        NO_ANSWER,
         /** The planner answered its description with a status other than 200. */
         NO_DESCRIPTION,
         /** The daemon did not sign a task's request, or its signature or principal is refused. */
