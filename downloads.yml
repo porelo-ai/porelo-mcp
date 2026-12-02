@@ -1,0 +1,49 @@
+# Every outside host this repository's builds fetch from, how each fetch is made, and where its pins live.
+hosts:
+  # shfmt and the GraalVM, in the pinned-jdk action.
+  - host: github.com
+    kind: file
+    mechanism: pinned_fetch
+    reason: >-
+      porelo-machines holds the GraalVM's pin, and porelo-buildtools' own Publish job copies the GraalVM and the same
+      shfmt to porelo-files.
+
+  # The checkout, the actions, and delete-runs.yml, a manual workflow that calls GitHub's API through gh.
+  - host: github.com
+    kind: api
+    mechanism: none
+    reason: The repository itself and its workflow runs exist on GitHub alone.
+
+  # The wrapper's Maven, placed by the pinned-jdk action.
+  - host: repo.maven.apache.org
+    kind: file
+    mechanism: pinned_fetch
+    pins:
+      - file: .mvn/wrapper/maven-wrapper.properties
+        url: distributionUrl
+        sha256: distributionSha256Sum
+
+  # Maven Central: dependencies, plugins and released Porelo tools.
+  - host: repo.maven.apache.org
+    kind: registry
+    mechanism: none
+    reason: GitHub's cache holds what a build resolved; no second source exists.
+
+  # Central's snapshots: porelo-parent and porelo-buildtools while they are snapshots.
+  - host: central.sonatype.com
+    kind: registry
+    mechanism: none
+    reason: GitHub's cache holds what a build resolved; no second source exists.
+
+  # The Publish job's target: the release check, the index read back and the uploads. Published here alone.
+  - host: fuinorg.jfrog.io
+    kind: api
+    mechanism: pinned_retry
+    reason: No second copy, by decision.
+
+check:
+  - .github/scripts
+
+exempt:
+  - file: .github/scripts/artifactory-index.sh
+    reason: Its curl runs inside the function pinned_retry is handed.

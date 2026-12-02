@@ -34,8 +34,9 @@ jobs:
         name: Build and test
         # Pinned, not ubuntu-latest.
         runs-on: ubuntu-24.04
-        # A run takes about 5 minutes with the native build; a slow runner must end, not run for GitHub's six hours.
-        timeout-minutes: 35
+        # A run takes about 5 minutes with the native build; a slow runner must end, not run for GitHub's six hours. Long
+        # enough for a fetch tried again to its 15 minute deadline before the build, and for the three publishing steps.
+        timeout-minutes: 125
         env:
             PUBLISH_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_only && github.ref == 'refs/heads/main' }}
         steps:
@@ -121,7 +122,8 @@ jobs:
             # Only what main or a release tag builds is published; a pull request's packages stay an artifact. The
             # properties put a .deb into the channel's index: without them it is stored, never listed.
             - name: Publish the packages
-              timeout-minutes: 20
+              # The release check and two uploads, each tried again to its own 15 minute deadline.
+              timeout-minutes: 50
               if: vars.PORELO_PUBLISH == 'true' && ((github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref_type == 'tag')) || env.PUBLISH_ONLY == 'true')
               env:
                   JF_URL: ${{ vars.JF_URL }}
@@ -129,13 +131,14 @@ jobs:
                   CHANNEL: ${{ steps.channel.outputs.channel }}
               run: |
                   set -euo pipefail
+                  . .github/scripts/artifactory-index.sh
                   art() { java -cp "$(cat "$RUNNER_TEMP/tools-cp.txt")" org.fuin.porelo.release.Main artifactory "$@"; }
                   base="${JF_URL%/}/artifactory"
                   # A release is uploaded once: a version already in the releases index is refused, never replaced.
                   if [ "$CHANNEL" = releases ]; then
+                      index_read "$base/porelo-dist-deb/dists/releases/main/binary-amd64/Packages" "$RUNNER_TEMP/released"
                       for p in server/target/*.deb; do
-                          if curl -sfL "$base/porelo-dist-deb/dists/releases/main/binary-amd64/Packages" \
-                              | grep -qxF "Filename: pool/main/p/porelo-mcp/$(basename "$p")"; then
+                          if grep -qxF "Filename: pool/main/p/porelo-mcp/$(basename "$p")" "$RUNNER_TEMP/released"; then
                               echo "::error::$(basename "$p") is released already"; exit 1
                           fi
                       done
@@ -148,10 +151,20 @@ jobs:
                       art put "$p" "porelo-dist-rpm/${CHANNEL}/"
                   done
 
+            # Its own step, so the token reaches a tool that is already here and nothing that is still fetched.
+            - name: The second copies of what is pinned
+              timeout-minutes: 20
+              if: vars.PORELO_PUBLISH == 'true' && ((github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref_type == 'tag')) || env.PUBLISH_ONLY == 'true')
+              env:
+                  JF_URL: ${{ vars.JF_URL }}
+                  JF_ACCESS_TOKEN: ${{ secrets.JF_ACCESS_TOKEN }}
+              run: java -cp "$(cat "$RUNNER_TEMP/tools-cp.txt")" org.fuin.porelo.release.Main pinned-mirror
+
             # Artifactory indexes after the upload, by itself and without a word when it fails, so the index is read back,
             # as a machine installing from it reads it, until it names the very files just uploaded.
             - name: The packages are indexed, not merely stored
-              timeout-minutes: 12
+              # Ten minutes of looking again, and one read tried again to its 15 minute deadline.
+              timeout-minutes: 30
               if: vars.PORELO_PUBLISH == 'true' && ((github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref_type == 'tag')) || env.PUBLISH_ONLY == 'true')
               env:
                   JF_URL: ${{ vars.JF_URL }}
@@ -159,22 +172,27 @@ jobs:
               run: |
                   set -euo pipefail
                   base="${JF_URL%/}/artifactory"
+                  . .github/scripts/artifactory-index.sh
                   missing() {
-                      curl -sfL "$base/porelo-dist-deb/dists/${CHANNEL}/main/binary-amd64/Packages" > "$RUNNER_TEMP/Packages" \
-                          || : > "$RUNNER_TEMP/Packages"
                       for p in server/target/*.deb; do
                           grep -qxF "Filename: pool/main/p/porelo-mcp/$(basename "$p")" "$RUNNER_TEMP/Packages" \
                               || echo "porelo-dist-deb: $(basename "$p")"
                       done
-                      primary=$(curl -sfL "$base/porelo-dist-rpm/${CHANNEL}/repodata/repomd.xml" \
-                          | grep -o 'href="repodata/[^"]*primary\.xml\.gz"' | cut -d'"' -f2 || true)
-                      { [ -n "$primary" ] && curl -sfL "$base/porelo-dist-rpm/${CHANNEL}/$primary" | gunzip; } > "$RUNNER_TEMP/primary.xml" \
-                          || : > "$RUNNER_TEMP/primary.xml"
                       for p in server/target/*.rpm; do
                           grep -qF "$(basename "$p")\"" "$RUNNER_TEMP/primary.xml" || echo "porelo-dist-rpm: $(basename "$p")"
                       done
                   }
                   for i in $(seq 60); do
+                      # Each read a statement of its own: a failed one ends the step, an index without the file is
+                      # looked at again. The primary index may be replaced between the two reads, which is a 404.
+                      index_read "$base/porelo-dist-deb/dists/${CHANNEL}/main/binary-amd64/Packages" "$RUNNER_TEMP/Packages"
+                      index_read "$base/porelo-dist-rpm/${CHANNEL}/repodata/repomd.xml" "$RUNNER_TEMP/repomd.xml"
+                      primary=$(grep -o 'href="repodata/[^"]*primary\.xml\.gz"' "$RUNNER_TEMP/repomd.xml" | cut -d'"' -f2 || true)
+                      : > "$RUNNER_TEMP/primary.xml"
+                      if [ -n "$primary" ]; then
+                          index_read "$base/porelo-dist-rpm/${CHANNEL}/$primary" "$RUNNER_TEMP/primary.xml.gz"
+                          [ ! -s "$RUNNER_TEMP/primary.xml.gz" ] || gunzip -c "$RUNNER_TEMP/primary.xml.gz" > "$RUNNER_TEMP/primary.xml"
+                      fi
                       left=$(missing)
                       [ -z "$left" ] && { echo "indexed after about $(( (i - 1) * 10 )) s"; exit 0; }
                       sleep 10
