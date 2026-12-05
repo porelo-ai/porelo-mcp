@@ -22,6 +22,8 @@ import java.util.concurrent.Flow;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.Supplier;
+import org.fuin.porelo.planner.client.PlannerAddress;
+import org.fuin.porelo.planner.client.PlannerSignature;
 import org.fuin.porelo.wire.Json;
 import org.fuin.porelo.wire.JsonException;
 import org.fuin.porelo.wire.LimitFactors;
@@ -92,43 +94,15 @@ final class PlannerClient implements Planner {
          * @return The headers, by name.
          * @throws Planner.Unavailable When the request cannot be signed.
          */
-        Map<String, String> sign(PlannerAddress address, Signed request);
+        Map<String, String> sign(PlannerAddress address, PlannerSignature.Request request);
 
         /** Signs as the window does, with the planner's token in {@code Porelo-Signature}. */
         Signer WINDOW =
                 (address, request) ->
                         Map.of(
                                 PlannerSignature.HEADER,
-                                PlannerSignature.request(
-                                        address.token(),
-                                        request.method(),
-                                        request.target(),
-                                        request.host(),
-                                        request.contentType(),
-                                        request.body(),
-                                        request.time(),
-                                        request.nonce()));
+                                PlannerSignature.requestHeader(address.token(), request));
     }
-
-    /**
-     * The fields of a request that are signed.
-     *
-     * @param method The method.
-     * @param target The raw request target as sent.
-     * @param host The {@code Host} header.
-     * @param contentType The {@code Content-Type} header, empty when absent.
-     * @param body The body's bytes, empty when absent.
-     * @param time The UTC time in seconds.
-     * @param nonce The 16 bytes of the nonce, which the answer's check reads too.
-     */
-    record Signed(
-            String method,
-            String target,
-            String host,
-            String contentType,
-            byte[] body,
-            long time,
-            byte[] nonce) {}
 
     /**
      * Calls the planner the address file names, read anew for every call, signing as the window.
@@ -186,7 +160,7 @@ final class PlannerClient implements Planner {
      */
     static PlannerClient of(Map<String, String> environment, LimitFactors limits, Signer signer) {
         return new PlannerClient(
-                () -> PlannerAddress.read(environment), limits, Clock.systemUTC(), signer);
+                () -> PlannerAddresses.read(environment), limits, Clock.systemUTC(), signer);
     }
 
     @Override
@@ -251,7 +225,7 @@ final class PlannerClient implements Planner {
 
     /** Asks the listener for its proof; {@code null} when it gave the one proof. */
     private @Nullable Unavailable prove(PlannerAddress address) {
-        final byte[] challenge = new byte[32];
+        final byte[] challenge = new byte[PlannerSignature.CHALLENGE];
         random.nextBytes(challenge);
         final String body = Json.write(Map.of("challenge", PlannerSignature.base64(challenge)));
         final Duration limit = limits.services(PROOF);
@@ -289,9 +263,7 @@ final class PlannerClient implements Planner {
         if (json instanceof Map<?, ?> fields
                 && fields.size() == 1
                 && fields.get("proof") instanceof String proof
-                && PlannerSignature.same(
-                        proof,
-                        PlannerSignature.proof(address.token(), address.port(), challenge))) {
+                && PlannerSignature.proofValid(address.token(), address.port(), challenge, proof)) {
             return null;
         }
         return notProven(address, "its answer is not the proof", null);
@@ -304,12 +276,12 @@ final class PlannerClient implements Planner {
                         ? new byte[0]
                         : request.body().getBytes(StandardCharsets.UTF_8);
         final String type = request.body() == null ? "" : JSON;
-        final byte[] nonce = new byte[16];
+        final byte[] nonce = new byte[PlannerSignature.NONCE];
         random.nextBytes(nonce);
         final Map<String, String> signed =
                 signer.sign(
                         address,
-                        new Signed(
+                        new PlannerSignature.Request(
                                 request.method(),
                                 request.target(),
                                 host(address.port()),
@@ -350,11 +322,8 @@ final class PlannerClient implements Planner {
             return new Received(401, new Answer(401, "", ""));
         }
         final List<String> proofs = response.headers().allValues(PlannerSignature.ANSWER_HEADER);
-        if (proofs.size() != 1
-                || !PlannerSignature.same(
-                        proofs.getFirst(),
-                        PlannerSignature.answer(
-                                address.token(), nonce, response.statusCode(), response.body()))) {
+        if (!PlannerSignature.answerValid(
+                address.token(), nonce, response.statusCode(), response.body(), proofs)) {
             throw new Unavailable(
                     Reason.ANSWER_FORGED,
                     "the answer of the planner on port "

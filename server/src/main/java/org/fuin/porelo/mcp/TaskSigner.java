@@ -4,6 +4,8 @@ import java.util.Base64;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import org.fuin.porelo.planner.client.PlannerAddress;
+import org.fuin.porelo.planner.client.PlannerSignature;
 import org.fuin.porelo.wire.Json;
 import org.fuin.porelo.wire.varlink.VarlinkException;
 import org.jspecify.annotations.Nullable;
@@ -51,17 +53,8 @@ final class TaskSigner implements PlannerClient.Signer {
     }
 
     @Override
-    public Map<String, String> sign(PlannerAddress address, PlannerClient.Signed request) {
-        final byte[] bytes =
-                PlannerSignature.taskRequest(
-                        request.method(),
-                        request.target(),
-                        request.host(),
-                        request.contentType(),
-                        request.body(),
-                        request.time(),
-                        request.nonce(),
-                        address.token());
+    public Map<String, String> sign(PlannerAddress address, PlannerSignature.Request request) {
+        final byte[] bytes = PlannerSignature.taskRequestBytes(request, address.token());
         final Map<String, Object> reply;
         try {
             reply = daemon.call(METHOD, Map.of("bytes", Base64.getEncoder().encodeToString(bytes)));

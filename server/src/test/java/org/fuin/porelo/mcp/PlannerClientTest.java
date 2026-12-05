@@ -10,6 +10,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
+import org.fuin.porelo.planner.client.PlannerAddress;
 import org.fuin.porelo.wire.LimitFactors;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -97,7 +98,7 @@ class PlannerClientTest {
 
         assertThat(
                         reason(
-                                client(() -> PlannerAddress.read(runtime.toString(), own)),
+                                client(() -> PlannerAddresses.read(runtime, own)),
                                 new Planner.Request("GET", "/projects", null)))
                 .as("no planner.json")
                 .isEqualTo(Planner.Reason.NOT_RUNNING);

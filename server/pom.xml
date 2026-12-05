@@ -14,6 +14,8 @@
     <properties>
         <!-- 0.5.1 on: Json.parseDecimals, so a number passes through exactly as it came. -->
         <porelo-wire.version>0.5.1-SNAPSHOT</porelo-wire.version>
+        <!-- The planner's signed forms and its address file, held by the planner alone. -->
+        <porelo-planner-client.version>0.1.0-SNAPSHOT</porelo-planner-client.version>
         <!-- The version without -SNAPSHOT, as the packages name it; check-package-version holds both packages to the
              project's version, so a value left behind here fails the build. -->
         <package.version>0.1.0</package.version>
@@ -37,6 +39,11 @@
             <groupId>org.fuin.porelo</groupId>
             <artifactId>porelo-wire</artifactId>
             <version>${porelo-wire.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>org.fuin.porelo</groupId>
+            <artifactId>porelo-planner-client</artifactId>
+            <version>${porelo-planner-client.version}</version>
         </dependency>
         <dependency>
             <groupId>org.jspecify</groupId>

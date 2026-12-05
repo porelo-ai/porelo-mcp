@@ -213,14 +213,23 @@ class PackagesIT {
         assertThat(components)
                 .as("the bill's components, each as group:artifact:version")
                 .extracting(c -> c.substring(0, c.lastIndexOf(':')))
-                .containsExactlyInAnyOrder("org.fuin.porelo:porelo-wire", "org.jspecify:jspecify");
+                .containsExactlyInAnyOrder(
+                        "org.fuin.porelo:porelo-wire",
+                        "org.fuin.porelo:porelo-planner-client",
+                        "org.jspecify:jspecify");
         assertThat(notices)
-                .as("the full Apache-2.0 text the bill names for them")
-                .contains("TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION");
+                .as("the full Apache-2.0 and LGPL-3.0 texts the bill names for them")
+                .contains(
+                        "TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION",
+                        "GNU LESSER GENERAL PUBLIC LICENSE");
         for (String component : components) {
+            String license =
+                    component.startsWith("org.fuin.porelo:porelo-planner-client:")
+                            ? "LGPL-3.0"
+                            : "Apache-2.0";
             assertThat(section(notices, component))
-                    .as("the section for %s gives Apache-2.0", component)
-                    .contains("--- standard text of Apache-2.0");
+                    .as("the section for %s gives %s", component, license)
+                    .contains("--- standard text of " + license);
         }
         assertThat(notices.substring(notices.indexOf("\nGraalVM runtime ") + 1))
                 .as("the runtime's section, with its GPLv2 and the Classpath exception")

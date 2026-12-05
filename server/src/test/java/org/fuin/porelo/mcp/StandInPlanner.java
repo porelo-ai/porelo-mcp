@@ -13,6 +13,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import org.fuin.porelo.planner.client.PlannerAddress;
+import org.fuin.porelo.planner.client.PlannerSignature;
 import org.fuin.porelo.wire.Json;
 
 /**
@@ -141,15 +143,16 @@ final class StandInPlanner implements AutoCloseable {
                 }
                 nonce = Base64.getUrlDecoder().decode(signed.group(2));
                 final String expected =
-                        PlannerSignature.request(
+                        PlannerSignature.requestHeader(
                                 token,
-                                exchange.getRequestMethod(),
-                                target,
-                                exchange.getRequestHeaders().getFirst("Host"),
-                                type == null ? "" : type,
-                                received,
-                                Long.parseLong(signed.group(1)),
-                                nonce);
+                                new PlannerSignature.Request(
+                                        exchange.getRequestMethod(),
+                                        target,
+                                        exchange.getRequestHeaders().getFirst("Host"),
+                                        type == null ? "" : type,
+                                        received,
+                                        Long.parseLong(signed.group(1)),
+                                        nonce));
                 if (!expected.equals(header)) {
                     answer(exchange, null, 401, new byte[0]);
                     return;
@@ -206,14 +209,15 @@ final class StandInPlanner implements AutoCloseable {
         }
         final byte[] nonce = Base64.getUrlDecoder().decode(signed.group(2));
         final byte[] bytes =
-                PlannerSignature.taskRequest(
-                        exchange.getRequestMethod(),
-                        target,
-                        exchange.getRequestHeaders().getFirst("Host"),
-                        type == null ? "" : type,
-                        received,
-                        Long.parseLong(signed.group(1)),
-                        nonce,
+                PlannerSignature.taskRequestBytes(
+                        new PlannerSignature.Request(
+                                exchange.getRequestMethod(),
+                                target,
+                                exchange.getRequestHeaders().getFirst("Host"),
+                                type == null ? "" : type,
+                                received,
+                                Long.parseLong(signed.group(1)),
+                                nonce),
                         token);
         final String armored =
                 "-----BEGIN SSH SIGNATURE-----\n"
@@ -255,7 +259,7 @@ final class StandInPlanner implements AutoCloseable {
             exchange.getResponseHeaders()
                     .set(
                             PlannerSignature.ANSWER_HEADER,
-                            PlannerSignature.answer(
+                            PlannerSignature.answerHeader(
                                     signsAnswers ? token : token + "x", nonce, code, bytes));
         }
         final String retry = retryAfter;

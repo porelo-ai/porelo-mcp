@@ -1,0 +1,2 @@
+title: 'The planner''s address file and its signed request, answer, proof and task request forms come from the planner''s own client library porelo-planner-client instead of a copy of their own, so they cannot drift from the planner.'
+type: changed

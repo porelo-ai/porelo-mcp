@@ -13,6 +13,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Supplier;
+import org.fuin.porelo.planner.client.PlannerAddress;
+import org.fuin.porelo.planner.client.PlannerSignature;
 import org.fuin.porelo.wire.Json;
 import org.fuin.porelo.wire.LimitFactors;
 import org.fuin.porelo.wire.varlink.VarlinkException;
@@ -263,7 +265,7 @@ class TaskPlannerTest {
         Path runtime = Files.createTempDirectory(directory, "run");
         PlannerCommandTest.owned(runtime);
         Supplier<PlannerAddress> nothing =
-                () -> PlannerAddress.read(Map.of("XDG_RUNTIME_DIR", runtime.toString()));
+                () -> PlannerAddresses.read(Map.of("XDG_RUNTIME_DIR", runtime.toString()));
         java.util.concurrent.atomic.AtomicBoolean started =
                 new java.util.concurrent.atomic.AtomicBoolean();
         McpSession session =

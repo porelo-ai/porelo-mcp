@@ -83,7 +83,8 @@ an RPM package of its own.
   Over stdio it offers only the methods the daemon marks for agents, and refuses the daemon's never-set once more
   itself, so a fault on one side alone opens nothing.
 - **It never parses the `porelo` command line's output and never reads Porelo's files**; it speaks only Varlink to the
-  daemon. The one file it reads is the person's planner's address file, to call the planner
+  daemon. The one file it reads is the person's planner's address file, to call the planner, and it reads it through
+  the planner's own client `porelo-planner-client`, which holds the planner's signed forms as well
   ([doc/binding.md](doc/binding.md#the-persons-planner)).
 - **It never holds a task's key.** A task's planner request is signed by `porelod`'s `SignForPlanner` on the task's
   own daemon socket, whose presence alone offers the planner's tools there; the project in each call is the

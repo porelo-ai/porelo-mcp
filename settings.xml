@@ -48,6 +48,37 @@
 
         </profile>
 
+        <!-- Snapshots also from the repository MAVEN_SNAPSHOTS_URL names, when it is set: a forge's registry or a
+             Porelo snapshot handed over before it is published; the newest wins. -->
+        <profile>
+
+            <id>forge</id>
+
+            <activation>
+                <property>
+                    <name>env.MAVEN_SNAPSHOTS_URL</name>
+                </property>
+            </activation>
+
+            <repositories>
+
+                <repository>
+                    <id>porelo-forge</id>
+                    <name>The forge's snapshot repository</name>
+                    <url>${env.MAVEN_SNAPSHOTS_URL}</url>
+                    <releases>
+                        <enabled>false</enabled>
+                    </releases>
+                    <snapshots>
+                        <updatePolicy>always</updatePolicy>
+                        <enabled>true</enabled>
+                    </snapshots>
+                </repository>
+
+            </repositories>
+
+        </profile>
+
     </profiles>
 
     <activeProfiles>

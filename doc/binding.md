@@ -190,7 +190,8 @@ client may use either.
 window does, and for a task signed by the task's own key, which only `porelod` holds (see
 [The planner on a task's socket](#the-planner-on-a-tasks-socket)).
 
-- **The address.** It reads `porelo-planner/planner.json` in the account's runtime directory (`XDG_RUNTIME_DIR`, or
+- **The address.** It reads, through the planner's client `porelo-planner-client`, which also builds and checks every
+  signed form below, `porelo-planner/planner.json` in the account's runtime directory (`XDG_RUNTIME_DIR`, or
   `/run/user/<uid>` when unset) under the window's checks:
   - every directory above the runtime directory is root's or this account's and, when others may write it, sticky;
   - the runtime directory, `porelo-planner` and `planner.json` are this account's, no symbolic link, and closed to
