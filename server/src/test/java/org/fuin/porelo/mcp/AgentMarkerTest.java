@@ -57,7 +57,7 @@ class AgentMarkerTest {
         final ByteArrayOutputStream said = new ByteArrayOutputStream();
 
         final List<Tool> tools =
-                Main.toolsOf(contract, new PrintStream(said, true, StandardCharsets.UTF_8));
+                Commands.toolsOf(contract, new PrintStream(said, true, StandardCharsets.UTF_8));
 
         assertThat(said.toString(StandardCharsets.UTF_8))
                 .as("no method without a valid marker")
@@ -77,7 +77,7 @@ class AgentMarkerTest {
         final ByteArrayOutputStream said = new ByteArrayOutputStream();
 
         final List<Tool> tools =
-                Main.toolsOf(INTERFACE, new PrintStream(said, true, StandardCharsets.UTF_8));
+                Commands.toolsOf(INTERFACE, new PrintStream(said, true, StandardCharsets.UTF_8));
 
         assertThat(tools)
                 .as("the one method marked true")

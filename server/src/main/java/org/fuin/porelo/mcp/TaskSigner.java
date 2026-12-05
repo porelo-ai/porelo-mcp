@@ -18,7 +18,7 @@ import org.jspecify.annotations.Nullable;
 final class TaskSigner implements PlannerClient.Signer {
 
     /** The daemon's method that signs for the planner. */
-    static final String METHOD = Main.INTERFACE + ".SignForPlanner";
+    static final String METHOD = Commands.INTERFACE + ".SignForPlanner";
 
     /** The method's name in the interface's description. */
     static final String NAME = "SignForPlanner";

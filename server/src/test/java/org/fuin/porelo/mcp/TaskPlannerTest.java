@@ -148,7 +148,8 @@ class TaskPlannerTest {
                 .anyMatch(tool -> tool.get("name").equals("getStory"))
                 .anyMatch(tool -> tool.get("name").equals("Start"));
         java.util.Set<String> daemons =
-                Main.toolsOf(tasks1Signing(), new PrintStream(new ByteArrayOutputStream())).stream()
+                Commands.toolsOf(tasks1Signing(), new PrintStream(new ByteArrayOutputStream()))
+                        .stream()
                         .map(Tool::name)
                         .collect(java.util.stream.Collectors.toSet());
         List<Map<?, ?>> planned =
@@ -419,8 +420,8 @@ class TaskPlannerTest {
         String marked = tasks1Signing().replace(SIGN_FOR_PLANNER.split("\n")[2], "# x-mcp: true");
         PrintStream err = new PrintStream(errors, true, StandardCharsets.UTF_8);
 
-        List<Tool> described = Main.toolsOf(marked, err);
-        List<Tool> offered = Main.withoutSigning(described, err);
+        List<Tool> described = Commands.toolsOf(marked, err);
+        List<Tool> offered = ServeCommand.withoutSigning(described, err);
 
         assertThat(described)
                 .as("the fixture marks it")
@@ -458,7 +459,7 @@ class TaskPlannerTest {
         PrintStream err = new PrintStream(errors, true, StandardCharsets.UTF_8);
         return new McpSession(
                 new TaskTools(
-                        Main.toolsOf(tasks1Signing(), err),
+                        Commands.toolsOf(tasks1Signing(), err),
                         socket,
                         new PlannerClient(address, limits, Clock.systemUTC(), signer),
                         signer,

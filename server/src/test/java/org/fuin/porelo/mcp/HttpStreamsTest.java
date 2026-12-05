@@ -341,16 +341,16 @@ class HttpStreamsTest {
     // Harm: a client that refuses an event stream given one, or one that takes it refused.
     @Test
     void acceptTakesAnEventStreamByItsMediaRangeAlone() {
-        assertThat(McpHttpServer.takesEvents("application/json, text/event-stream")).isTrue();
-        assertThat(McpHttpServer.takesEvents("Text/Event-Stream")).as("any case").isTrue();
-        assertThat(McpHttpServer.takesEvents("text/event-stream;q=0.5")).isTrue();
-        assertThat(McpHttpServer.takesEvents("text/event-stream; q=0")).as("refused").isFalse();
-        assertThat(McpHttpServer.takesEvents("text/event-stream;q=0.000")).as("refused").isFalse();
-        assertThat(McpHttpServer.takesEvents("text/event-stream-v2")).as("another type").isFalse();
-        assertThat(McpHttpServer.takesEvents("application/json;profile=\"text/event-stream\""))
+        assertThat(McpEndpoint.takesEvents("application/json, text/event-stream")).isTrue();
+        assertThat(McpEndpoint.takesEvents("Text/Event-Stream")).as("any case").isTrue();
+        assertThat(McpEndpoint.takesEvents("text/event-stream;q=0.5")).isTrue();
+        assertThat(McpEndpoint.takesEvents("text/event-stream; q=0")).as("refused").isFalse();
+        assertThat(McpEndpoint.takesEvents("text/event-stream;q=0.000")).as("refused").isFalse();
+        assertThat(McpEndpoint.takesEvents("text/event-stream-v2")).as("another type").isFalse();
+        assertThat(McpEndpoint.takesEvents("application/json;profile=\"text/event-stream\""))
                 .as("a parameter")
                 .isFalse();
-        assertThat(McpHttpServer.takesEvents(null)).isFalse();
+        assertThat(McpEndpoint.takesEvents(null)).isFalse();
     }
 
     // Harm: every stream cut off after the connection's deadline, which bounds only the request.

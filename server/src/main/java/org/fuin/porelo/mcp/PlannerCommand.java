@@ -1,0 +1,60 @@
+package org.fuin.porelo.mcp;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.PrintStream;
+import java.util.List;
+import java.util.Map;
+import org.fuin.porelo.wire.LimitFactors;
+import org.fuin.porelo.wire.varlink.VarlinkException;
+
+/** {@code porelo-mcp planner}: the running planner's tools for a person's own MCP client. */
+final class PlannerCommand {
+
+    private PlannerCommand() {}
+
+    /**
+     * Serves a person's own MCP client over standard input and output with the operations the
+     * person's running planner marks for agents, each call sent as the planner's signed REST
+     * request. A planner that is not running, or whose description does not parse, is named on
+     * standard error, and the client is offered no tools.
+     */
+    static int run(
+            Main.Arguments arguments,
+            InputStream in,
+            PrintStream out,
+            PrintStream err,
+            Map<String, String> environment) {
+        if (!arguments.rest().isEmpty()) {
+            err.println("porelo-mcp: planner takes no argument but " + LimitFactors.OPTION);
+            return Main.REFUSED;
+        }
+        final PlannerClient client = PlannerClient.of(environment, arguments.limits());
+        List<Tool> tools = List.of();
+        Daemon daemon =
+                (method, parameters) -> {
+                    throw new VarlinkException("the planner offers no tools");
+                };
+        try {
+            final OpenApiTools.Description description = OpenApiTools.of(client.openApi());
+            tools = description.tools();
+            daemon = new PlannerDaemon(client, description);
+        } catch (Planner.Unavailable ex) {
+            err.println("porelo-mcp: no tools offered: " + ex.reason() + ": " + ex.getMessage());
+        } catch (IllegalArgumentException ex) {
+            err.println(
+                    "porelo-mcp: no tools offered: the planner's description is refused: "
+                            + ex.getMessage());
+        }
+        err.flush();
+        // The planner's "result" is its own, never a run's.
+        final McpSession session = new McpSession(tools, daemon, Commands.version(), false);
+        try {
+            StdioLines.serve(session, in, out);
+        } catch (IOException ex) {
+            err.println("porelo-mcp: standard input or output failed: " + ex.getMessage());
+            return Main.FAILED;
+        }
+        return Main.STOPPED;
+    }
+}

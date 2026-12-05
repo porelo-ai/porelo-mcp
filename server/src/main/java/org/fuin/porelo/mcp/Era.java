@@ -60,7 +60,7 @@ record Era(boolean modern, @Nullable String refusal) {
             if (version != null && !McpSession.VERSIONS.contains(version)) {
                 return new Era(
                         false,
-                        McpHttpServer.jsonRpcError(
+                        McpEndpoint.jsonRpcError(
                                 null,
                                 McpSession.INVALID_REQUEST,
                                 "This server speaks MCP "
@@ -126,7 +126,7 @@ record Era(boolean modern, @Nullable String refusal) {
             @Nullable Object id, String header, @Nullable String said, @Nullable Object body) {
         return new Era(
                 true,
-                McpHttpServer.jsonRpcError(
+                McpEndpoint.jsonRpcError(
                         id,
                         HEADER_MISMATCH,
                         "The "
