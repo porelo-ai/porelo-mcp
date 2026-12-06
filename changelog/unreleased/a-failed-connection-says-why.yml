@@ -1,2 +1,2 @@
-title: 'A task socket''s connection that ends by a fault of porelo-mcp''s own is named on standard error, in one line with the task, the exception''s class and its message, so porelod''s log shows why it ended; a client that closes, breaks or runs past its deadline still leaves no line.'
+title: 'A task socket''s connection that ends by a fault of porelo-mcp''s own is named on standard error in one line, with the task, the exception''s class and where in porelo-mcp it was thrown, so porelod''s log shows why it ended; never the exception''s message, which may quote what the client sent. A client that closes, breaks or runs past its deadline still leaves no line, also when its close arrives wrapped in another exception.'
 type: changed

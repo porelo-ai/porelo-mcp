@@ -22,12 +22,21 @@ final class ClientWatch {
      */
     static Streams.Watching watching(SocketChannel client, Cancellation cancellation) {
         final Selector selector;
-        final SelectionKey key;
         try {
             selector = Selector.open();
+        } catch (IOException ex) {
+            throw new UncheckedIOException("The client's connection cannot be watched", ex);
+        }
+        final SelectionKey key;
+        try {
             client.configureBlocking(false);
             key = client.register(selector, SelectionKey.OP_READ);
         } catch (IOException ex) {
+            try {
+                selector.close();
+            } catch (IOException closing) {
+                ex.addSuppressed(closing);
+            }
             throw new UncheckedIOException("The client's connection cannot be watched", ex);
         }
         final AtomicBoolean ended = new AtomicBoolean();

@@ -2,9 +2,11 @@ package org.fuin.porelo.mcp;
 
 import java.io.IOException;
 import java.io.PrintStream;
+import java.io.UncheckedIOException;
 import java.net.StandardProtocolFamily;
 import java.net.UnixDomainSocketAddress;
 import java.nio.channels.Channels;
+import java.nio.channels.ClosedChannelException;
 import java.nio.channels.ServerSocketChannel;
 import java.nio.channels.SocketChannel;
 import java.nio.file.Files;
@@ -15,7 +17,6 @@ import java.time.Duration;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
-import org.jspecify.annotations.Nullable;
 
 /**
  * MCP streamable HTTP on a Unix socket, for one task: one request per connection, each connection
@@ -148,7 +149,13 @@ public final class McpHttpServer implements AutoCloseable {
             serveOne(client);
         } catch (IOException ex) {
             // The client closed, broke the connection or ran out of time: its doing, not a fault.
-        } catch (RuntimeException ex) {
+        } catch (UncheckedIOException ex) {
+            // A client that closes while its call's watch is set up arrives wrapped: its doing too.
+            if (!(ex.getCause() instanceof ClosedChannelException)) {
+                failed(ex);
+            }
+        } catch (RuntimeException | Error ex) {
+            // An Error too, or the thread's default handler prints its message and causes.
             failed(ex);
         } finally {
             places.release();
@@ -157,19 +164,42 @@ public final class McpHttpServer implements AutoCloseable {
 
     /**
      * Names a connection ended by a fault of porelo-mcp's own in one line, by the exception's class
-     * and message only, its control characters blanked so the line stays one and prints plain.
+     * and its first frame in porelo-mcp's code, else its top frame, else none. Never its message,
+     * which may quote what the client sent.
      */
-    private void failed(RuntimeException ex) {
-        final @Nullable String message = ex.getMessage();
+    private void failed(Throwable ex) {
         err.println(
                 "porelo-mcp: "
                         + task
                         + ": connection failed: "
                         + ex.getClass().getName()
-                        + (message == null
-                                ? ""
-                                : ": " + message.replaceAll("\\R|\\p{Cntrl}", " ")));
+                        + where(ex));
         err.flush();
+    }
+
+    /** The first frame in porelo-mcp's own code, else the top one, else nothing. */
+    private static String where(Throwable ex) {
+        final StackTraceElement[] frames = ex.getStackTrace();
+        for (final StackTraceElement frame : frames) {
+            if (frame.getClassName().startsWith(McpHttpServer.class.getPackageName() + ".")) {
+                return at(frame);
+            }
+        }
+        return frames.length == 0 ? "" : at(frames[0]);
+    }
+
+    /**
+     * A frame without its class loader's or module's name, which the JVM and an image differ in.
+     */
+    private static String at(StackTraceElement frame) {
+        return " at "
+                + frame.getClassName()
+                + "."
+                + frame.getMethodName()
+                + "("
+                + (frame.getFileName() == null ? "Unknown Source" : frame.getFileName())
+                + (frame.getLineNumber() > 0 ? ":" + frame.getLineNumber() : "")
+                + ")";
     }
 
     private void serveOne(SocketChannel client) throws IOException {

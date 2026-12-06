@@ -37,8 +37,12 @@ class McpHttpServerTest {
     private Thread serving;
     private final AtomicBoolean peerIsOwnUser = new AtomicBoolean(true);
     private final List<String> called = new java.util.concurrent.CopyOnWriteArrayList<>();
-    private final java.util.concurrent.atomic.AtomicReference<RuntimeException> fault =
-            new java.util.concurrent.atomic.AtomicReference<>();
+
+    /** What the session's call throws, made where it is thrown, so its stack is the call's. */
+    private final java.util.concurrent.atomic.AtomicReference<
+                    java.util.function.Supplier<Throwable>>
+            fault = new java.util.concurrent.atomic.AtomicReference<>();
+
     private final java.io.ByteArrayOutputStream errors = new java.io.ByteArrayOutputStream();
     private final java.io.PrintStream err =
             new java.io.PrintStream(errors, true, StandardCharsets.UTF_8);
@@ -56,9 +60,13 @@ class McpHttpServerTest {
                         Tool.of(VarlinkIdl.parse(StandInDaemon.tasks1())),
                         (method, parameters) -> {
                             called.add(method);
-                            RuntimeException failing = fault.get();
+                            var failing = fault.get();
                             if (failing != null) {
-                                throw failing;
+                                Throwable thrown = failing.get();
+                                if (thrown instanceof Error error) {
+                                    throw error;
+                                }
+                                throw (RuntimeException) thrown;
                             }
                             return Map.of();
                         },
@@ -146,11 +154,11 @@ class McpHttpServerTest {
     }
 
     // Harm: a connection ended by a fault of porelo-mcp's own leaves porelod's log without a word
-    // of why.
+    // of where it failed, or the line carries the token or what the client sent.
     @Test
-    void aConnectionEndedByAFaultOfItsOwnLeavesOneLineNamingTheTaskTheClassAndTheMessage()
+    void aConnectionEndedByAFaultOfItsOwnLeavesOneLineNamingTheClassAndWhereButNoMessage()
             throws Exception {
-        fault.set(new IllegalStateException("marker fault"));
+        fault.set(() -> new IllegalStateException("marker request " + TOKEN));
         String call =
                 ContractToolsTest.request(
                         1, "tools/call", Map.of("name", "List", "arguments", Map.of()));
@@ -160,11 +168,91 @@ class McpHttpServerTest {
         awaitAllPlacesFree();
 
         assertThat(called).as("the call reached the session").isNotEmpty();
-        assertThat(errors.toString(StandardCharsets.UTF_8))
-                .as("one line: the task, the exception's class and its message, nothing else")
+        String line = errors.toString(StandardCharsets.UTF_8);
+        assertThat(line)
+                .as(
+                        "one line: the task, the exception's class and where in porelo-mcp it was thrown")
+                .matches(
+                        "porelo-mcp: t-1: connection failed: java\\.lang\\.IllegalStateException at"
+                                + " org\\.fuin\\.porelo\\.mcp\\.[^ ]+\\([^)]*\\)\n");
+        assertThat(line)
+                .as("nothing of the exception's message")
+                .doesNotContain("marker request")
+                .doesNotContain(TOKEN);
+    }
+
+    // Harm: a line for a client that closed while its call was being watched, so porelod's log
+    // shows a fault where the client only left.
+    @Test
+    void aClientsCloseThatArrivesWrappedLeavesNoLine() throws Exception {
+        fault.set(
+                () ->
+                        new java.io.UncheckedIOException(
+                                "watching", new java.nio.channels.ClosedChannelException()));
+        String call =
+                ContractToolsTest.request(
+                        1, "tools/call", Map.of("name", "List", "arguments", Map.of()));
+
+        exchange(post(call, "Bearer " + TOKEN));
+        awaitAllPlacesFree();
+        // The wait for free places can end just before the connection's own end; this covers it.
+        Thread.sleep(300);
+
+        assertThat(called).as("the call reached the session").isNotEmpty();
+        assertThat(errors.toString(StandardCharsets.UTF_8)).as("nothing written").isEmpty();
+    }
+
+    // Harm: an Error's message and causes printed whole by the thread's default handler, or a
+    // fault without a frame of porelo-mcp's own named wrongly or not at all.
+    @Test
+    void anErrorAndAFaultWithoutAFrameOfItsOwnLeaveTheirOneLineToo() throws Exception {
+        String error = lineFor(() -> new AssertionError("marker request " + TOKEN));
+        String outside =
+                lineFor(
+                        () -> {
+                            IllegalStateException thrown = new IllegalStateException(TOKEN);
+                            thrown.setStackTrace(
+                                    new StackTraceElement[] {
+                                        new StackTraceElement(
+                                                "java.util.List", "of", "List.java", 7)
+                                    });
+                            return thrown;
+                        });
+        String stackless =
+                lineFor(
+                        () -> {
+                            IllegalStateException thrown = new IllegalStateException(TOKEN);
+                            thrown.setStackTrace(new StackTraceElement[0]);
+                            return thrown;
+                        });
+
+        assertThat(error)
+                .as("an Error named as any fault, by its class and frame only")
+                .matches(
+                        "porelo-mcp: t-1: connection failed: java\\.lang\\.AssertionError at"
+                                + " org\\.fuin\\.porelo\\.mcp\\.[^ ]+\\([^)]*\\)\n")
+                .doesNotContain(TOKEN);
+        assertThat(outside)
+                .as("no frame of its own: the top frame")
                 .isEqualTo(
-                        "porelo-mcp: t-1: connection failed: java.lang.IllegalStateException:"
-                                + " marker fault\n");
+                        "porelo-mcp: t-1: connection failed: java.lang.IllegalStateException at"
+                                + " java.util.List.of(List.java:7)\n");
+        assertThat(stackless)
+                .as("no frame at all: the class alone")
+                .isEqualTo("porelo-mcp: t-1: connection failed: java.lang.IllegalStateException\n");
+    }
+
+    /** The line one call that throws what it is given leaves, on standard error emptied first. */
+    private String lineFor(java.util.function.Supplier<Throwable> thrown) throws Exception {
+        errors.reset();
+        fault.set(thrown);
+        String call =
+                ContractToolsTest.request(
+                        1, "tools/call", Map.of("name", "List", "arguments", Map.of()));
+        exchange(post(call, "Bearer " + TOKEN));
+        awaitALine();
+        awaitAllPlacesFree();
+        return errors.toString(StandardCharsets.UTF_8);
     }
 
     // Harm: porelod's log filled with a line for everything a client does: closing mid-request,

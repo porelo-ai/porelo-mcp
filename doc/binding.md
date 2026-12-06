@@ -50,8 +50,12 @@ by `porelod` alone; `porelo-mcp` passes every answer and refusal on as it came.
 - On every connection it reads the peer's credentials (`SO_PEERCRED`) and closes, without an answer, a connection whose
   peer uid is not its own.
 - A connection that ends by a fault of `porelo-mcp`'s own is named on standard error in one line,
-  `porelo-mcp: <task>: connection failed: <exception class>: <message>`, which carries no token, header or request
-  content. A client that closes, breaks the connection or runs past its deadline leaves no line.
+  `porelo-mcp: <task>: connection failed: <exception class> at <class.method>(<file>:<line>)`: the exception's first
+  frame in `porelo-mcp`'s own code, else its top frame (`Unknown Source` and no line where a frame lacks them), and no
+  frame when it has none. An `Error` is named the same way. The exception's message is never written, since it may
+  quote what the client sent. A client
+  that closes, breaks the connection or runs past its deadline leaves no line, also when its close reaches
+  `porelo-mcp` wrapped in another exception.
 
 ## The token
 
