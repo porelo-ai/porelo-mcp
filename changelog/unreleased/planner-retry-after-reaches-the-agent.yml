@@ -1,0 +1,2 @@
+title: 'A planner refusal that carries a Retry-After header, such as BoardLoading while the board is read, names its seconds to the agent as retryAfter beside the status and the body, so the agent waits as the planner asks; a value other than plain seconds up to an hour is left out.'
+type: fixed

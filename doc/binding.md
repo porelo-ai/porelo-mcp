@@ -242,9 +242,11 @@ window does, and for a task signed by the task's own key, which only `porelod` h
   `body`), is refused as `InvalidArgument` naming it, before anything is sent.
 - A 2xx answer's body is the result, an object as it came, any other JSON value or text under `result`.
 - Any other status is a tool error named by the problem body's `title` (or `HttpStatus<code>`), with
-  `{"status": <code>, "body": <the body>}` as it came. No header is passed on: a refusal's `Retry-After`, such as the
-  planner's 503 `VaultLocked` while the Porelo-Vault is locked, reaches the agent in the body as
-  `parameters.retryAfter` (seconds).
+  `{"status": <code>, "body": <the body>}` as it came. A `Retry-After` header of plain seconds up to 3600, such as the
+  planner's while the board loads, is added as `"retryAfter": <seconds>`; any other value is left out, since the
+  planner's proof does not cover its headers. The planner's `VerifierBusy` to a task's call carries no proof at all and
+  ends as `ANSWER_FORGED`, without a wait. No other header is passed on. The planner's 503 `VaultLocked` while
+  the Porelo-Vault is locked also names its wait in the body as `parameters.retryAfter` (seconds).
 - A planner that is not running, or that cannot be proved or believed, is named on standard error at start with its
   reason (`NOT_RUNNING`, `ADDRESS_REFUSED`, `PROOF_REFUSED`, ...), and the client is offered no tools; a call that finds
   it gone later is a JSON-RPC error (`-32603`) naming the reason.

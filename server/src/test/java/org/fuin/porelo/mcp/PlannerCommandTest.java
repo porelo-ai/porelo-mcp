@@ -115,12 +115,13 @@ class PlannerCommandTest {
                     .as("a tool error, not a timeout: %s", ran.err)
                     .isEqualTo(true);
             assertThat(result(ran.answers.get(0)).get("structuredContent"))
-                    .as("named VaultLocked, with the status and the body as it came")
+                    .as(
+                            "named VaultLocked, with the status, the body as it came and the header's wait")
                     .isEqualTo(
                             Json.parseDecimals(
                                     "{\"error\":\"VaultLocked\",\"parameters\":{\"status\":503,\"body\":"
                                             + problem
-                                            + "}}"));
+                                            + ",\"retryAfter\":30}}"));
             assertThat(planner.seen)
                     .as("the refused call was the write itself")
                     .anyMatch(

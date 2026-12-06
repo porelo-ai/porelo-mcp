@@ -41,6 +41,9 @@ import org.jspecify.annotations.Nullable;
  */
 final class PlannerClient implements Planner {
 
+    /** The longest wait a planner's {@code Retry-After} is believed to ask for, in seconds. */
+    static final int MOST_RETRY_AFTER = 3600;
+
     /** How long one reading request may take, before the services factor. */
     static final Duration READ = Duration.ofSeconds(30);
 
@@ -319,7 +322,7 @@ final class PlannerClient implements Planner {
         }
         if (response.statusCode() == 401) {
             // The planner signs no 401; a forged one only leads to a fresh proof.
-            return new Received(401, new Answer(401, "", ""));
+            return new Received(401, new Answer(401, "", "", null));
         }
         final List<String> proofs = response.headers().allValues(PlannerSignature.ANSWER_HEADER);
         if (!PlannerSignature.answerValid(
@@ -340,7 +343,23 @@ final class PlannerClient implements Planner {
                 new Answer(
                         response.statusCode(),
                         response.headers().firstValue("Content-Type").orElse(""),
-                        new String(response.body(), StandardCharsets.UTF_8)));
+                        new String(response.body(), StandardCharsets.UTF_8),
+                        retryAfter(response.headers().firstValue("Retry-After").orElse(null))));
+    }
+
+    /**
+     * The seconds a {@code Retry-After} asks to wait, believed only as plain seconds up to an hour:
+     * the planner's proof does not cover its headers, and it never sends a date.
+     */
+    static @Nullable Integer retryAfter(@Nullable String header) {
+        if (header == null
+                || header.isEmpty()
+                || header.length() > 4
+                || !header.chars().allMatch(c -> c >= '0' && c <= '9')) {
+            return null;
+        }
+        final int seconds = Integer.parseInt(header);
+        return seconds <= MOST_RETRY_AFTER ? seconds : null;
     }
 
     /**

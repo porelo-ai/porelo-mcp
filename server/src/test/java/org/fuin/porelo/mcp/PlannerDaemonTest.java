@@ -141,7 +141,7 @@ class PlannerDaemonTest {
             })
     void aSuccessfulJsonAnswerKeepsEveryValue(String body) {
         FakePlanner planner = new FakePlanner();
-        planner.answer = new Planner.Answer(201, "application/json", body);
+        planner.answer = new Planner.Answer(201, "application/json", body, null);
         Object parsed = Json.parseDecimals(body);
         Map<String, Object> expected = new LinkedHashMap<>();
         if (parsed instanceof Map<?, ?>) {
@@ -158,11 +158,11 @@ class PlannerDaemonTest {
     @Test
     void emptyAndNonJsonSuccessesHaveAnObjectReply() {
         FakePlanner planner = new FakePlanner();
-        planner.answer = new Planner.Answer(204, "", "");
+        planner.answer = new Planner.Answer(204, "", "", null);
         assertThat(daemon(planner).call("read", Map.of("id", "one")))
                 .as("an absent body is an empty object")
                 .isEmpty();
-        planner.answer = new Planner.Answer(200, "text/plain", "not JSON\n");
+        planner.answer = new Planner.Answer(200, "text/plain", "not JSON\n", null);
         assertThat(daemon(planner).call("read", Map.of("id", "one")))
                 .as("text is retained verbatim")
                 .containsExactlyEntriesOf(Map.of("result", "not JSON\n"));
@@ -174,7 +174,7 @@ class PlannerDaemonTest {
         FakePlanner planner = new FakePlanner();
         String problem =
                 "{\"title\":\"Revision changed\",\"detail\":\"Keep these words.\",\"extra\":[null,1.234567890123456789]}";
-        planner.answer = new Planner.Answer(409, "application/problem+json", problem);
+        planner.answer = new Planner.Answer(409, "application/problem+json", problem, null);
         assertThatThrownBy(() -> daemon(planner).call("read", Map.of("id", "one")))
                 .as("the problem becomes a named tool error")
                 .isInstanceOfSatisfying(
@@ -194,13 +194,37 @@ class PlannerDaemonTest {
                         });
     }
 
+    // Harm: an agent told the board is loading asks again at once, again and again, or gives up,
+    // since the seconds the planner asked it to wait never reach it.
+    @Test
+    void aRefusalsRetryAfterStandsBesideItsStatusAndBody() {
+        FakePlanner planner = new FakePlanner();
+        String problem = "{\"title\":\"BoardLoading\",\"parameters\":{\"read\":3}}";
+        planner.answer = new Planner.Answer(503, "application/problem+json", problem, 2);
+        assertThatThrownBy(() -> daemon(planner).call("read", Map.of("id", "one")))
+                .as("the wait the planner asked for reaches the agent")
+                .isInstanceOfSatisfying(
+                        VarlinkException.class,
+                        error ->
+                                assertThat(error.getParameters())
+                                        .as("status, body and the seconds to wait")
+                                        .isEqualTo(
+                                                Map.of(
+                                                        "status",
+                                                        503,
+                                                        "body",
+                                                        Json.parseDecimals(problem),
+                                                        "retryAfter",
+                                                        2)));
+    }
+
     // Harm: non-problem errors are swallowed or given invented diagnostics.
     @ParameterizedTest
     @ValueSource(
             strings = {"upstream failed\n", "[]", "{\"title\":7}", "{\"title\":\" \"}", "null"})
     void anErrorWithoutAStringTitleUsesItsHttpStatus(String body) {
         FakePlanner planner = new FakePlanner();
-        planner.answer = new Planner.Answer(500, "text/plain", body);
+        planner.answer = new Planner.Answer(500, "text/plain", body, null);
         assertThatThrownBy(() -> daemon(planner).call("read", Map.of("id", "one")))
                 .as("fallback errors still carry the complete body")
                 .isInstanceOfSatisfying(
@@ -340,7 +364,7 @@ class PlannerDaemonTest {
     void aStorysSectionsAreRewrittenAndRemovedAsSent() throws Exception {
         FakePlanner planner = new FakePlanner();
         String answer = answer("set-story-text.json");
-        planner.answer = new Planner.Answer(200, "application/json", answer);
+        planner.answer = new Planner.Answer(200, "application/json", answer, null);
         Object body = Json.parseDecimals(answer("set-story-text.request.json"));
         String story = seenOne(body);
         Map<String, Object> reply =
@@ -364,7 +388,7 @@ class PlannerDaemonTest {
     void aRefusedSectionReachesTheAgentAsThePlannerNamedIt() throws Exception {
         FakePlanner planner = new FakePlanner();
         String problem = answer("set-story-text-refused.json");
-        planner.answer = new Planner.Answer(422, "application/problem+json", problem);
+        planner.answer = new Planner.Answer(422, "application/problem+json", problem, null);
         Object body = Json.parseDecimals(answer("set-story-text-refused.request.json"));
         String story = seenOne(body);
         Map<String, Object> args = Map.of("project", "sample", "story", story, "body", body);
@@ -406,7 +430,7 @@ class PlannerDaemonTest {
     void aStorysMoveAndItsPerItemAnswerPassThroughUnchanged(String exchange) throws Exception {
         FakePlanner planner = new FakePlanner();
         String answer = answer(exchange + ".json");
-        planner.answer = new Planner.Answer(200, "application/json", answer);
+        planner.answer = new Planner.Answer(200, "application/json", answer, null);
         Object body = Json.parseDecimals(answer(exchange + ".request.json"));
         Map<String, Object> reply =
                 real(planner).call("moveIssues", Map.of("project", "sample", "body", body));
@@ -425,7 +449,7 @@ class PlannerDaemonTest {
         FakePlanner planner = new FakePlanner();
         // refreshItem answers as getStory does; no planner store at hand reads one item anew.
         String answer = answer("get-story.json");
-        planner.answer = new Planner.Answer(200, "application/json", answer);
+        planner.answer = new Planner.Answer(200, "application/json", answer, null);
         Map<String, Object> reply =
                 real(planner)
                         .call(
@@ -449,7 +473,7 @@ class PlannerDaemonTest {
     void aStoreThatReadsNoItemAnewReachesTheAgentAsNotOffered() throws Exception {
         FakePlanner planner = new FakePlanner();
         String problem = answer("refresh-not-offered.json");
-        planner.answer = new Planner.Answer(501, "application/problem+json", problem);
+        planner.answer = new Planner.Answer(501, "application/problem+json", problem, null);
         assertThatThrownBy(
                         () ->
                                 real(planner)
@@ -530,7 +554,7 @@ class PlannerDaemonTest {
 
     private static final class FakePlanner implements Planner {
         private final List<Request> requests = new ArrayList<>();
-        private Answer answer = new Answer(200, "application/json", "{}");
+        private Answer answer = new Answer(200, "application/json", "{}", null);
         private @Nullable Unavailable failure;
 
         @Override

@@ -7,7 +7,9 @@ import java.net.ServerSocket;
 import java.nio.file.Path;
 import java.time.Clock;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 import org.fuin.porelo.planner.client.PlannerAddress;
@@ -60,6 +62,53 @@ class PlannerClientTest {
                         "POST /proof",
                         "GET /projects/p");
         assertNoToken(planner);
+    }
+
+    // Harm: the seconds the planner asks a caller to wait lost, or a value no planner sends taken
+    // as a wait of hours.
+    @Test
+    void aRefusalsRetryAfterIsKeptOnlyAsPlainSecondsUpToAnHour() throws Exception {
+        final StandInPlanner planner = planner(TOKEN);
+        final PlannerClient client = client(planner::address);
+        planner.status = 503;
+        planner.body = "{\"title\":\"BoardLoading\"}";
+        final Map<String, Integer> kept = new LinkedHashMap<>();
+        for (final String header :
+                List.of(
+                        "2",
+                        "0",
+                        "3600",
+                        "soon",
+                        "-1",
+                        "3601",
+                        "99999",
+                        "",
+                        "0002",
+                        "00002",
+                        "Wed, 21 Oct 2026 07:28:00 GMT")) {
+            planner.retryAfter = header;
+            final Integer seconds =
+                    client.call(new Planner.Request("GET", "/projects/p", null)).retryAfter();
+            kept.put(header, seconds);
+        }
+        planner.retryAfter = null;
+        final Integer none =
+                client.call(new Planner.Request("GET", "/projects/p", null)).retryAfter();
+
+        final Map<String, Integer> expected = new LinkedHashMap<>();
+        expected.put("2", 2);
+        expected.put("0", 0);
+        expected.put("3600", 3600);
+        expected.put("soon", null);
+        expected.put("-1", null);
+        expected.put("3601", null);
+        expected.put("99999", null);
+        expected.put("", null);
+        expected.put("0002", 2);
+        expected.put("00002", null);
+        expected.put("Wed, 21 Oct 2026 07:28:00 GMT", null);
+        assertThat(kept).as("plain seconds of 0 to 3600 only, per header sent").isEqualTo(expected);
+        assertThat(none).as("no header, no wait").isNull();
     }
 
     // Harm: the person's request, its body and signature, sent to a stranger on the port.

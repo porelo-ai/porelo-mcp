@@ -82,6 +82,10 @@ final class PlannerDaemon implements Daemon {
             final Map<String, Object> refused = new LinkedHashMap<>();
             refused.put("status", answer.status());
             refused.put("body", body);
+            final @Nullable Integer wait = answer.retryAfter();
+            if (wait != null) {
+                refused.put("retryAfter", wait);
+            }
             throw new VarlinkException(name, refused);
         }
         if (answer.body().isEmpty()) {

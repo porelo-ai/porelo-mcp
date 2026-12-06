@@ -43,8 +43,10 @@ public interface Planner {
      * @param status The HTTP status.
      * @param contentType The {@code Content-Type} header, empty when absent.
      * @param body The body as UTF-8 text, empty when absent.
+     * @param retryAfter The seconds its {@code Retry-After} header asks to wait, or {@code null}
+     *     when it has none that can be believed.
      */
-    record Answer(int status, String contentType, String body) {}
+    record Answer(int status, String contentType, String body, @Nullable Integer retryAfter) {}
 
     /** Why a call reached no answer of the planner's that can be believed. */
     enum Reason {

@@ -119,12 +119,12 @@ class TaskPlannerTest {
                 .as("a tool error, not a timeout: %s", answer)
                 .isEqualTo(true);
         assertThat(answer.get("structuredContent"))
-                .as("named VaultLocked, with the status and the body as it came")
+                .as("named VaultLocked, with the status, the body as it came and the header's wait")
                 .isEqualTo(
                         Json.parseDecimals(
                                 "{\"error\":\"VaultLocked\",\"parameters\":{\"status\":503,\"body\":"
                                         + problem
-                                        + "}}"));
+                                        + ",\"retryAfter\":30}}"));
         assertThat(planner.callers).as("signed by the task").contains(PRINCIPAL);
         assertThat(planner.seen)
                 .as("the refused call was the write itself, to the principal's project")
