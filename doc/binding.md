@@ -225,8 +225,13 @@ window does, and for a task signed by the task's own key, which only `porelod` h
   every other operation is no tool. An operation added to the planner and marked arrives as a tool without a change
   here.
 - A tool's input is one object: the operation's path and query parameters by name, and its JSON request body as
-  `body`; its schemas come from the description, every `$ref` resolved into the tool's own `$defs`. Its output schema
-  is the lowest 2xx answer's JSON schema.
+  `body`; its schemas come from the description, every `$ref` resolved into the tool's own `$defs`, named by its
+  decoded pointer and written back percent-encoded where a URI fragment needs it. Its output schema is the lowest 2xx
+  answer's JSON schema when its type is `object`; `{"type": "object", "properties": {"result": <schema>},
+  "required": ["result"]}` when its type allows no object, since such an answer comes under `result`; and a bare
+  object schema when it may be either.
+- A description is refused whole when a schema's own `$defs` holds the name a reached component takes, or when an
+  `x-mcp: false <reason>` carries a reason that is empty, not its stripped form or longer than 200 characters.
 - A call fills the path, each argument percent-encoded as one segment (an empty one, `.` and `..` are refused), adds the
   query in the declared order and sends `body` as JSON, signed as above. An argument that cannot be sent, or one the
   description requires and the call leaves out (a path parameter, a query parameter marked required, a required

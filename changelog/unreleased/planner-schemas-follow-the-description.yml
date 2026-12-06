@@ -1,0 +1,2 @@
+title: 'Planner tool schemas follow the planner''s description exactly: an answer that can be no object, such as listFinishedStories'' list, is listed as the result it comes wrapped in, and a schema reference with a percent-escape resolves in the tool''s own definitions. A description is refused when a schema''s own definition takes a reached component''s name, or when an x-mcp false reason is empty, padded or longer than 200 characters.'
+type: fixed

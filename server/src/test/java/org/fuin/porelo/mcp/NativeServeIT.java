@@ -165,6 +165,10 @@ class NativeServeIT {
             assertThat(((Map<?, ?>) ran.answers().get(1).get("result")).get("structuredContent"))
                     .as("the planner's signed answer, its proof checked")
                     .isEqualTo(Map.of("id", "p#1"));
+            assertThat(planner.seen)
+                    .as("the call went to the issue's path, its segment encoded")
+                    .anyMatch(line -> line.startsWith("GET /projects/p/issues/p%231 "));
+            assertThat(ran.code()).as("the process ended well: %s", ran.err()).isZero();
         }
     }
 

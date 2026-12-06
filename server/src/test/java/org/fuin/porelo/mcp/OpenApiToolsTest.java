@@ -479,10 +479,212 @@ class OpenApiToolsTest {
         assertThat(Json.write(output))
                 .as("the lower status's resolved object schema")
                 .contains("answer", "$defs");
-        operation.put("responses", Map.of("200", response(Map.of("type", "array"))));
-        assertThat(OpenApiTools.of(document(operation)).tools().getFirst().outputSchema())
-                .as("Tool requires an object schema even for a wrapped reply")
+    }
+
+    // Harm: a reply that is no object reaches the agent as {result: ...} while its listed schema
+    // says nothing of result, so a client that checks structured content against it refuses it.
+    @Test
+    void aSuccessResponseThatIsNoObjectIsListedAsTheResultItIsWrappedIn() {
+        Map<String, Object> operation = operation("read");
+        operation.put(
+                "responses",
+                Map.of(
+                        "200",
+                        response(
+                                Map.of(
+                                        "type",
+                                        "array",
+                                        "items",
+                                        Map.of("$ref", "#/components/schemas/Item")))));
+        Map<String, Object> root = object(Json.parseExact(document(operation)));
+        root.put(
+                "components",
+                Map.of(
+                        "schemas",
+                        Map.of("Item", Map.of("type", "object", "required", List.of("id")))));
+
+        Map<String, Object> output =
+                OpenApiTools.of(Json.write(root)).tools().getFirst().outputSchema();
+
+        assertThat(output.get("type")).as("an object, as MCP lists it").isEqualTo("object");
+        assertThat(output.get("required"))
+                .as("the result is always there")
+                .isEqualTo(List.of("result"));
+        Map<String, Object> result = object(object(output.get("properties")).get("result"));
+        assertThat(result.get("type")).as("the description's array").isEqualTo("array");
+        Map<String, Object> item = resolveAnywhere(output, object(result.get("items")));
+        assertThat(item.get("required"))
+                .as("the item's reference resolves in the listed schema's own $defs")
+                .isEqualTo(List.of("id"));
+        assertThat(result).as("the definitions stand at the root only").doesNotContainKey("$defs");
+    }
+
+    // Harm: an object reply listed as wrapped in result, so a client that checks structured
+    // content against the listed schema refuses a valid answer.
+    @Test
+    void aSuccessResponseThatMayBeAnObjectLeavesTheOutputOpen() {
+        Map<String, Object> operation = operation("read");
+        operation.put(
+                "responses",
+                Map.of("200", response(Map.of("$ref", "#/components/schemas/Detail"))));
+        Map<String, Object> root = object(Json.parseExact(document(operation)));
+        root.put(
+                "components",
+                Map.of(
+                        "schemas",
+                        Map.of(
+                                "Detail",
+                                Map.of(
+                                        "allOf",
+                                        List.of(
+                                                Map.of("type", "object"),
+                                                Map.of("required", List.of("id")))))));
+
+        Map<String, Object> output =
+                OpenApiTools.of(Json.write(root)).tools().getFirst().outputSchema();
+
+        assertThat(output)
+                .as("a reply that may be an object is not claimed to carry result")
                 .isEqualTo(Map.of("type", "object"));
+    }
+
+    // Harm: a component whose name needs escaping is referenced under another name, so the
+    // tool's schema points nowhere or at another component.
+    @ParameterizedTest
+    @ValueSource(strings = {"a/b", "c~d", "e~1f", "#g", "é", "?h", "i%j", "k l"})
+    void aComponentsNameComesBackFromItsListedReference(String name) {
+        String ref =
+                "#/components/schemas/"
+                        + OpenApiTools.escaped(name.replace("~", "~0").replace("/", "~1"));
+        Map<String, Object> operation = operation("read");
+        operation.put(
+                "requestBody",
+                Map.of(
+                        "content",
+                        Map.of("application/json", Map.of("schema", Map.of("$ref", ref)))));
+        Map<String, Object> root = object(Json.parseExact(document(operation)));
+        root.put(
+                "components",
+                Map.of(
+                        "schemas",
+                        Map.of(
+                                name,
+                                Map.of("required", List.of("named")),
+                                "other",
+                                Map.of("required", List.of("other")))));
+
+        Map<String, Object> input =
+                OpenApiTools.of(Json.write(root)).tools().getFirst().inputSchema();
+
+        assertThat(resolveAnywhere(input, object(object(input.get("properties")).get("body"))))
+                .as("the reference finds %s", name)
+                .isEqualTo(Map.of("required", List.of("named")));
+    }
+
+    // Harm: a reference written with a percent-escape points nowhere in the listed schema, so a
+    // client cannot read the tool's input.
+    @Test
+    void aReferenceWithAPercentEscapeResolvesInsideTheToolsOwnDefinitions() {
+        Map<String, Object> operation = operation("read");
+        operation.put(
+                "requestBody",
+                Map.of(
+                        "content",
+                        Map.of(
+                                "application/json",
+                                Map.of(
+                                        "schema",
+                                        Map.of("$ref", "#/components/schemas/A%20B%25C")))));
+        Map<String, Object> root = object(Json.parseExact(document(operation)));
+        root.put(
+                "components",
+                Map.of(
+                        "schemas",
+                        Map.of(
+                                "A B%C",
+                                Map.of(
+                                        "type",
+                                        "object",
+                                        "required",
+                                        List.of("named"),
+                                        "properties",
+                                        Map.of(
+                                                "self",
+                                                Map.of(
+                                                        "$ref",
+                                                        "#/components/schemas/A%20B%25C"))))));
+
+        Map<String, Object> input =
+                OpenApiTools.of(Json.write(root)).tools().getFirst().inputSchema();
+
+        Map<String, Object> body =
+                resolveAnywhere(input, object(object(input.get("properties")).get("body")));
+        assertThat(body.get("required")).as("the body's definition").isEqualTo(List.of("named"));
+        assertThat(object(input.get("$defs")))
+                .as("one definition for the one component")
+                .hasSize(1);
+        Map<String, Object> self =
+                resolveAnywhere(input, object(object(body.get("properties")).get("self")));
+        assertThat(self).as("the reference inside the definition finds it too").isEqualTo(body);
+    }
+
+    // Harm: a schema's own definition silently replaced by a component's, so the tool's input
+    // says something else than the description.
+    @Test
+    void aSchemasOwnDefinitionUnderAComponentsNameIsRefused() {
+        Map<String, Object> operation = operation("read");
+        operation.put(
+                "responses",
+                Map.of(
+                        "200",
+                        response(
+                                Map.of(
+                                        "type",
+                                        "object",
+                                        "properties",
+                                        Map.of("node", Map.of("$ref", "#/components/schemas/Node")),
+                                        "$defs",
+                                        Map.of(
+                                                "components/schemas/Node",
+                                                Map.of("type", "string"))))));
+        Map<String, Object> root = object(Json.parseExact(document(operation)));
+        root.put("components", Map.of("schemas", Map.of("Node", Map.of("type", "object"))));
+
+        assertThatThrownBy(() -> OpenApiTools.of(Json.write(root)))
+                .as("the clash named, not one of the two dropped")
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("components/schemas/Node");
+    }
+
+    // Harm: an operation hidden by a marker whose reason the daemon's own rule would refuse.
+    @ParameterizedTest
+    @ValueSource(
+            strings = {"false ", "false    ", "false  padded", "false padded ", "false \tpadded"})
+    void aFalseMarkerWithAPaddedReasonIsRefused(String marker) {
+        Map<String, Object> operation = operation("read");
+        operation.put("x-mcp", marker);
+        assertThatThrownBy(() -> OpenApiTools.of(document(operation)))
+                .as("the reason is its stripped form")
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("x-mcp");
+    }
+
+    // Harm: a reason too long for the daemon's rule taken as a decision.
+    @Test
+    void aFalseMarkerHoldsAReasonOfOneToTwoHundredCharacters() {
+        for (int length : List.of(1, AgentMarker.MOST_REASON)) {
+            Map<String, Object> operation = operation("read");
+            operation.put("x-mcp", "false " + "r".repeat(length));
+            assertThat(OpenApiTools.of(document(operation)).tools())
+                    .as("a reason of %d characters excludes the operation", length)
+                    .isEmpty();
+        }
+        Map<String, Object> operation = operation("read");
+        operation.put("x-mcp", "false " + "r".repeat(AgentMarker.MOST_REASON + 1));
+        assertThatThrownBy(() -> OpenApiTools.of(document(operation)))
+                .as("one character more is refused")
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("x-mcp");
     }
 
     // Harm: hostile descriptions exhaust the stack or memory during discovery.
@@ -542,6 +744,29 @@ class OpenApiToolsTest {
                                                     .replace("~1", "/")
                                                     .replace("~0", "~")));
             assertThat(current).as("the definition %s", ref).isNotNull();
+        }
+        return current;
+    }
+
+    /**
+     * Follows a schema's references as a JSON Schema reader does: the fragment percent-decoded,
+     * then read as a JSON pointer from the listed schema's root.
+     */
+    private static Map<String, Object> resolveAnywhere(
+            Map<String, Object> root, Map<String, Object> schema) {
+        Map<String, Object> current = schema;
+        for (int depth = 0; current.get("$ref") instanceof String ref; depth++) {
+            assertThat(depth).as("a bounded reference chain").isLessThan(32);
+            String fragment = java.net.URI.create(ref).getFragment();
+            assertThat(fragment)
+                    .as("a reference within the tool's own schema: %s", ref)
+                    .startsWith("/$defs/");
+            Object at = root;
+            for (String token : fragment.substring(1).split("/", -1)) {
+                at = object(at).get(token.replace("~1", "/").replace("~0", "~"));
+                assertThat(at).as("the definition %s", ref).isNotNull();
+            }
+            current = object(at);
         }
         return current;
     }

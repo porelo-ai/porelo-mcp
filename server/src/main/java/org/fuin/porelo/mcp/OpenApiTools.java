@@ -1,6 +1,7 @@
 package org.fuin.porelo.mcp;
 
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
@@ -8,6 +9,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import org.fuin.porelo.wire.Json;
 import org.fuin.porelo.wire.JsonException;
@@ -170,9 +172,13 @@ final class OpenApiTools {
                     throw new IllegalArgumentException("Duplicate operationId: " + id);
                 }
                 final Object marker = operation.get("x-mcp");
-                if (marker instanceof String excluded
-                        && excluded.startsWith("false ")
-                        && !excluded.substring(6).isBlank()) {
+                if (marker instanceof String excluded && excluded.startsWith("false ")) {
+                    final String reason = excluded.substring(6);
+                    if (reason.isEmpty()
+                            || !reason.equals(reason.strip())
+                            || reason.length() > AgentMarker.MOST_REASON) {
+                        throw new IllegalArgumentException("Invalid x-mcp for " + id);
+                    }
                     continue;
                 }
                 if (!Boolean.TRUE.equals(marker)) {
@@ -317,16 +323,35 @@ final class OpenApiTools {
         if (first != null) {
             final @Nullable Object schema = jsonSchema(dereference(responses.get(first)));
             if (schema != null) {
-                // Even a non-object schema must have its reached references checked.
                 final Map<String, Object> resolved = new Schema().root(schema);
                 if (isObject(schema, new HashSet<>())) {
                     final Map<String, Object> result = new LinkedHashMap<>(resolved);
                     result.put("type", "object");
                     return Collections.unmodifiableMap(result);
                 }
+                if (excludesObject(schema, new HashSet<>())) {
+                    return wrapped(resolved);
+                }
             }
         }
         return Map.of("type", "object");
+    }
+
+    /**
+     * A reply that is no object reaches the agent as {@code {result: <reply>}}; its definitions
+     * move to the root, where the references in it point.
+     */
+    private static Map<String, Object> wrapped(Map<String, Object> resolved) {
+        final Map<String, Object> result = new LinkedHashMap<>(resolved);
+        final @Nullable Object defs = result.remove("$defs");
+        final Map<String, Object> output = new LinkedHashMap<>();
+        output.put("type", "object");
+        output.put("properties", Map.of("result", Collections.unmodifiableMap(result)));
+        output.put("required", List.of("result"));
+        if (defs != null) {
+            output.put("$defs", defs);
+        }
+        return Collections.unmodifiableMap(output);
     }
 
     private boolean isObject(Object schema, Set<String> visited) {
@@ -346,6 +371,32 @@ final class OpenApiTools {
             current = reference(ref);
         }
         return false;
+    }
+
+    /**
+     * Whether no object can match: only then is a reply known to come wrapped in {@code result}; a
+     * schema that may match an object leaves the listed output open.
+     */
+    private boolean excludesObject(Object schema, Set<String> visited) {
+        Object current = schema;
+        while (current instanceof Map<?, ?> fields) {
+            final @Nullable Object type = fields.get("type");
+            if (type instanceof String one) {
+                return !"object".equals(one);
+            }
+            if (type instanceof List<?> several) {
+                return !several.contains("object");
+            }
+            if (!(fields.get("$ref") instanceof String ref) || !visited.add(ref)) {
+                return false;
+            }
+            if (visited.size() > MAX_DEPTH) {
+                throw new IllegalArgumentException(
+                        "Cyclic or excessive OpenAPI reference depth: " + ref);
+            }
+            current = reference(ref);
+        }
+        return Boolean.FALSE.equals(current);
     }
 
     private static @Nullable Object jsonSchema(Map<String, Object> holder) {
@@ -388,12 +439,7 @@ final class OpenApiTools {
         if (!ref.startsWith("#/components/")) {
             throw new IllegalArgumentException("Non-local OpenAPI $ref: " + ref);
         }
-        final String fragment;
-        try {
-            fragment = java.util.Objects.requireNonNull(URI.create(ref).getFragment());
-        } catch (IllegalArgumentException ex) {
-            throw new IllegalArgumentException("Invalid OpenAPI $ref: " + ref, ex);
-        }
+        final String fragment = fragment(ref);
         Object value = document;
         for (final String encoded : fragment.substring(1).split("/", -1)) {
             if (encoded.matches(".*~(?:[^01]|$).*")) {
@@ -419,6 +465,39 @@ final class OpenApiTools {
             value = next;
         }
         return value;
+    }
+
+    /** A reference's fragment, percent-decoded: the JSON pointer it names. */
+    private static String fragment(String ref) {
+        final @Nullable String fragment;
+        try {
+            fragment = URI.create(ref).getFragment();
+        } catch (IllegalArgumentException ex) {
+            throw new IllegalArgumentException("Invalid OpenAPI $ref: " + ref, ex);
+        }
+        if (fragment == null) {
+            throw new IllegalArgumentException("Invalid OpenAPI $ref: " + ref);
+        }
+        return fragment;
+    }
+
+    /**
+     * A JSON pointer written as a URI fragment: {@code /}, {@code ~} and the other characters a
+     * fragment holds as they are stay; every other one, {@code %} among them, is percent-encoded as
+     * UTF-8.
+     */
+    static String escaped(String pointer) {
+        final StringBuilder written = new StringBuilder();
+        for (final byte each : pointer.getBytes(StandardCharsets.UTF_8)) {
+            final char ch = (char) (each & 0xff);
+            if (ch < 0x80
+                    && (Character.isLetterOrDigit(ch) || "-._~!$&'()*+,;=:@/?".indexOf(ch) >= 0)) {
+                written.append(ch);
+            } else {
+                written.append('%').append(String.format(Locale.ROOT, "%02X", each & 0xff));
+            }
+        }
+        return written.toString();
     }
 
     private static void validatePath(String path, List<String> arguments) {
@@ -508,9 +587,17 @@ final class OpenApiTools {
                     root.containsKey("$defs")
                             ? new LinkedHashMap<>(object(root.get("$defs"), "$defs"))
                             : new LinkedHashMap<>();
+            final Set<String> own = Set.copyOf(defs.keySet());
             for (int done = 0; done < pending.size(); done++) {
                 final String ref = pending.get(done);
-                defs.put(names.get(ref), copy(schema(reference(ref)), 0));
+                final String name = Objects.requireNonNull(names.get(ref));
+                if (own.contains(name)) {
+                    throw new IllegalArgumentException(
+                            "The schema's own $defs holds "
+                                    + name
+                                    + ", a reached component's name");
+                }
+                defs.put(name, copy(schema(reference(ref)), 0));
             }
             if (!defs.isEmpty()) {
                 root.put("$defs", Collections.unmodifiableMap(defs));
@@ -538,12 +625,25 @@ final class OpenApiTools {
                     final String ref = text(item, "$ref");
                     if (!names.containsKey(ref)) {
                         schema(reference(ref));
-                        // A pointer-derived key cannot collide with a different component pointer.
-                        names.put(ref, ref.substring(2));
+                        // The decoded pointer names its component once, however it was escaped.
+                        final String name = fragment(ref).substring(1);
+                        if (!new String(
+                                        name.getBytes(StandardCharsets.UTF_8),
+                                        StandardCharsets.UTF_8)
+                                .equals(name)) {
+                            // A name UTF-8 cannot carry would be written as another one.
+                            throw new IllegalArgumentException("Invalid OpenAPI $ref: " + ref);
+                        }
+                        names.put(ref, name);
                         pending.add(ref);
                     }
                     copied.put(
-                            key, "#/$defs/" + names.get(ref).replace("~", "~0").replace("/", "~1"));
+                            key,
+                            "#/$defs/"
+                                    + escaped(
+                                            Objects.requireNonNull(names.get(ref))
+                                                    .replace("~", "~0")
+                                                    .replace("/", "~1")));
                 } else if (SCHEMA_MAPS.contains(key)) {
                     final Map<String, Object> children = new LinkedHashMap<>();
                     object(item, key)
