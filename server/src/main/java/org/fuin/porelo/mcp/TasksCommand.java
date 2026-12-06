@@ -57,7 +57,7 @@ final class TasksCommand {
             }
             err.println(
                     "porelo-mcp: no tools offered: the daemon answered McpMethods with "
-                            + ex.getErrorName());
+                            + ex.getMessage());
             offered = List.of();
         } catch (IllegalArgumentException ex) {
             err.println("porelo-mcp: no tools offered: " + ex.getMessage());

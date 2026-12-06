@@ -193,6 +193,29 @@ class StdioCommandTest {
         }
     }
 
+    // Harm: the person never learns why the daemon refused to name its tools, since the refusal's
+    // parameters are dropped and only its name is shown.
+    @Test
+    void aRefusedMcpMethodsIsShownWithItsParameters() throws Exception {
+        VarlinkServer.Method refusing =
+                (parameters, replies) -> {
+                    throw new org.fuin.porelo.wire.varlink.VarlinkException(
+                            "org.fuin.porelo.Tasks1.SomeRefusal", Map.of("detail", "marker why"));
+                };
+        try (var daemon =
+                new StandInDaemon(
+                        directory, StandInDaemon.tasks1(), Map.of("McpMethods", refusing))) {
+            Ran ran = run(daemon, request(1, "tools/list", Map.of()));
+
+            assertThat(toolNames(ran.answers.get(0))).as("no tools").isEmpty();
+            assertThat(ran.err)
+                    .as("the refusal's name and its parameter, as the daemon gave them")
+                    .contains("no tools offered")
+                    .contains("org.fuin.porelo.Tasks1.SomeRefusal")
+                    .contains("marker why");
+        }
+    }
+
     // Harm: a person's client hanging at its start for good on a daemon that takes porelo-mcp's own
     // question at start but never answers it.
     @Test
