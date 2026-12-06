@@ -67,7 +67,14 @@ final class ServeCommand {
             final List<Tool> tools = withoutSigning(Commands.toolsOf(description, err), err);
             toolbox =
                     signsForPlanner(description)
-                            ? taskTools(tools, daemon, task, arguments.limits(), err, environment)
+                            ? taskTools(
+                                    tools,
+                                    description,
+                                    daemon,
+                                    task,
+                                    arguments.limits(),
+                                    err,
+                                    environment)
                             : Toolbox.of(tools, daemon, true);
         } catch (VarlinkException | IllegalArgumentException ex) {
             err.println(
@@ -170,6 +177,7 @@ final class ServeCommand {
     /** The daemon's tools and the planner's, each planner request signed by the task's key. */
     private static Toolbox taskTools(
             List<Tool> tools,
+            String description,
             SocketDaemon daemon,
             String task,
             LimitFactors limits,
@@ -177,6 +185,11 @@ final class ServeCommand {
             Map<String, String> environment) {
         final TaskSigner signer = new TaskSigner(daemon, task);
         return new TaskTools(
-                tools, daemon, PlannerClient.of(environment, limits, signer), signer, err);
+                tools,
+                daemon,
+                PlannerClient.of(environment, limits, signer),
+                signer,
+                err,
+                TaskTools.errors(description));
     }
 }

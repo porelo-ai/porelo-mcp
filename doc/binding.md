@@ -290,6 +290,17 @@ window does, and for a task signed by the task's own key, which only `porelod` h
   look while it runs gets the daemon's tools at once, and a call of a planner tool then is a JSON-RPC error saying the
   description is still being read. Tool names of the
   planner and the daemon never meet: a planner whose operation is named as a daemon method offers no tools.
+- **The status tool.** While the planner's tools cannot be offered, the task's tools hold one more, `plannerStatus`,
+  the one tool not generated from a contract. Its description and its call answer say why:
+  - `offered: false` and a `reason`: one of the reasons above, or `DESCRIPTION_REFUSED`.
+  - Fixed `words` for that reason, never a path or an address.
+  - For a refusal of `porelod`'s, the refusal's name as `refusal`, its `parameters` as they came, and the comment above
+    that error in the socket's own interface as `description`, its parameters cut at 500 characters there.
+  - Its call reads the planner again; once it can be offered, the call answers `offered: true`, the next
+    `tools/list` holds the planner's tools, and `plannerStatus` is gone. A look that comes while another reads the
+    description is told `READING`.
+  - A task socket without `SignForPlanner` never shows it. A daemon method named `plannerStatus` stops `serve`; a
+    planner operation of that name refuses the planner's description, as `DESCRIPTION_REFUSED`.
 - **Refusals.** A refusal of `SignForPlanner`, such as `TaskUncertified` or `CertificateEnded`, is a JSON-RPC error
   (`-32603`) naming `NOT_SIGNED` and the refusal; nothing is sent to the planner. A planner's refusal, such as `403
   PersonOnly`, is a tool error as in [The person's planner's operations](#the-persons-planners-operations).

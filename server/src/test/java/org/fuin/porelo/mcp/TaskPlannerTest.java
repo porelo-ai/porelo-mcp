@@ -41,7 +41,15 @@ class TaskPlannerTest {
                     + "# x-mcp: false porelo-mcp's own call to sign for the planner, never an"
                     + " agent's tool\n"
                     + "method SignForPlanner(bytes: string) -> (signature: string, principal:"
-                    + " string)\n";
+                    + " string)\n"
+                    // The signing refusals as porelo's main describes them at b50980dc8.
+                    + "# SignForPlanner found no certified key of the task's own: none kept, the"
+                    + " vault locked, or a certificate\n"
+                    + "# naming another principal. 'reason' says which, never a key.\n"
+                    + "error TaskUncertified(reason: string)\n"
+                    + "# SignForPlanner's task holds a certificate that is no longer valid; 'ended'"
+                    + " is its end, ISO-8601 UTC.\n"
+                    + "error CertificateEnded(principal: string, ended: string)\n";
 
     @TempDir Path directory;
 
@@ -215,6 +223,119 @@ class TaskPlannerTest {
         assertThat(planner.seen)
                 .as("no request but the listener's proof reaches the planner")
                 .allMatch(seen -> seen.startsWith("POST /proof "));
+    }
+
+    // Harm: an agent whose task cannot sign for the planner sees its planner tools simply missing
+    // and never learns why, so it neither tells the person nor waits for the fix.
+    @Test
+    void anUncertifiedTaskSeesOneStatusToolNamingTheRefusalItsParametersAndItsDescription()
+            throws Exception {
+        VarlinkServer.Method uncertified =
+                (parameters, replies) -> {
+                    throw new VarlinkException(
+                            "org.fuin.porelo.Tasks1.TaskUncertified",
+                            Map.of("reason", "marker vault locked"));
+                };
+        McpSession session = session(Map.of("SignForPlanner", uncertified));
+
+        List<Map<?, ?>> listed = tools(session);
+        Map<?, ?> answer = result(session.handle(call(11, TaskTools.STATUS, Map.of())));
+
+        assertThat(listed)
+                .as("the daemon's tools, no planner tool, and the one status tool")
+                .anyMatch(tool -> tool.get("name").equals("Start"))
+                .noneMatch(tool -> tool.get("name").equals("getStory"))
+                .filteredOn(tool -> tool.get("name").equals(TaskTools.STATUS))
+                .hasSize(1);
+        String description =
+                (String)
+                        listed.stream()
+                                .filter(tool -> tool.get("name").equals(TaskTools.STATUS))
+                                .findFirst()
+                                .orElseThrow()
+                                .get("description");
+        assertThat(description)
+                .as("the refusal, its parameter and porelod's own words for it")
+                .contains("TaskUncertified")
+                .contains("marker vault locked")
+                .contains("SignForPlanner found no certified key of the task's own");
+        assertThat(answer.get("isError")).as("answered, not refused: %s", answer).isEqualTo(false);
+        assertThat(content(answer))
+                .as("the same, as data")
+                .containsEntry("offered", false)
+                .containsEntry("reason", "NOT_SIGNED")
+                .containsEntry("refusal", "org.fuin.porelo.Tasks1.TaskUncertified")
+                .containsEntry("parameters", Map.of("reason", "marker vault locked"))
+                .containsKey("description");
+        assertThat(Json.write(listed) + Json.write(answer))
+                .as("no token of the planner")
+                .doesNotContain(PlannerCommandTest.TOKEN);
+    }
+
+    // Harm: an agent on a machine without a running planner told nothing, or told the path of the
+    // person's runtime directory.
+    @Test
+    void aTaskWhoseMachineRunsNoPlannerSeesTheStatusToolSayingSoAndItGoesWhenThePlannerComes()
+            throws Exception {
+        Path runtime = Files.createTempDirectory(directory, "run");
+        PlannerCommandTest.owned(runtime);
+        Supplier<PlannerAddress> nothing =
+                () -> PlannerAddresses.read(Map.of("XDG_RUNTIME_DIR", runtime.toString()));
+        java.util.concurrent.atomic.AtomicBoolean started =
+                new java.util.concurrent.atomic.AtomicBoolean();
+        McpSession session =
+                session(
+                        Map.of("SignForPlanner", keys.signForPlanner()),
+                        () -> started.get() ? planner.address() : nothing.get(),
+                        "porelo-walk357_coord");
+
+        List<Map<?, ?>> before = tools(session);
+        Map<?, ?> notRunning = result(session.handle(call(12, TaskTools.STATUS, Map.of())));
+        started.set(true);
+        Map<?, ?> running = result(session.handle(call(13, TaskTools.STATUS, Map.of())));
+        List<Map<?, ?>> after = tools(session);
+
+        assertThat(Json.write(before))
+                .as("the status tool says no planner runs, and names no path")
+                .contains(TaskTools.STATUS)
+                .contains("NOT_RUNNING")
+                .contains("no planner runs for this account on this machine")
+                .doesNotContain(runtime.toString());
+        assertThat(content(notRunning))
+                .as("its call says the same")
+                .containsEntry("offered", false)
+                .containsEntry("reason", "NOT_RUNNING");
+        assertThat(content(running))
+                .as("its call reads again and finds the planner started meanwhile")
+                .containsEntry("offered", true);
+        assertThat(after)
+                .as("the planner's tools, and the status tool gone")
+                .anyMatch(tool -> tool.get("name").equals("getStory"))
+                .noneMatch(tool -> tool.get("name").equals(TaskTools.STATUS));
+    }
+
+    // Harm: a planner operation named as porelo-mcp's own status tool, silently shadowed by it, so
+    // the agent is told the planner is offered while its operation cannot be called.
+    @Test
+    void aPlannerOperationNamedAsTheStatusToolRefusesTheDescription() throws Exception {
+        planner.openApi =
+                PlannerCommandTest.description()
+                        .replaceFirst(
+                                "\"operationId\": *\"getStory\"",
+                                "\"operationId\": \"" + TaskTools.STATUS + "\"");
+        McpSession session = session(Map.of("SignForPlanner", keys.signForPlanner()));
+
+        List<Map<?, ?>> listed = tools(session);
+        Map<?, ?> answer = result(session.handle(call(15, TaskTools.STATUS, Map.of())));
+
+        assertThat(listed)
+                .as("one tool of that name, the status tool")
+                .filteredOn(tool -> tool.get("name").equals(TaskTools.STATUS))
+                .hasSize(1);
+        assertThat(content(answer))
+                .as("the description refused, not the planner offered")
+                .containsEntry("offered", false)
+                .containsEntry("reason", "DESCRIPTION_REFUSED");
     }
 
     // Harm: a task's call signed under another task's name, or under a task of the same name in
@@ -465,7 +586,8 @@ class TaskPlannerTest {
                         socket,
                         new PlannerClient(address, limits, Clock.systemUTC(), signer),
                         signer,
-                        err),
+                        err,
+                        TaskTools.errors(tasks1Signing())),
                 "test");
     }
 
@@ -492,6 +614,11 @@ class TaskPlannerTest {
                                                         "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"tools/list\"}")))
                                 .get("result");
         return (List<Map<?, ?>>) listed.get("tools");
+    }
+
+    @SuppressWarnings("unchecked")
+    static Map<String, Object> content(Map<?, ?> result) {
+        return (Map<String, Object>) result.get("structuredContent");
     }
 
     @SuppressWarnings("unchecked")

@@ -62,6 +62,8 @@ public interface Planner {
         ANSWER_FORGED,
         /** No connection was made: the request was not sent. */
         UNREACHABLE,
+        /** Another look is reading the planner's description right now. */
+        READING,
         /**
          * The request may have reached the planner, but no answer came within its limit, the
          * connection broke before one, or the answer was larger than a planner sends: the planner

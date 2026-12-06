@@ -77,7 +77,8 @@ an RPM package of its own.
 
 - **Every method of the daemon's `org.fuin.porelo.Tasks1` interface marked for agents is a tool**, generated from the
   interface the daemon describes at run time, never written by hand: a method added to the contract and marked
-  `x-mcp: true` arrives as a tool without a change here.
+  `x-mcp: true` arrives as a tool without a change here. The one exception is `plannerStatus` on a task's socket,
+  which says why the planner's tools are not offered while they cannot be.
 - **It holds no rule of its own.** Every answer and every refusal is the daemon's; a refusal reaches the agent as an MCP
   error with the refusal's name and parameters as they came. What a task may call is decided by `porelod`, never here.
   Over stdio it offers only the methods the daemon marks for agents, and refuses the daemon's never-set once more
