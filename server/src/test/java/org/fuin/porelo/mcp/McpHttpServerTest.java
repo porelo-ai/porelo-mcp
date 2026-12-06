@@ -37,6 +37,11 @@ class McpHttpServerTest {
     private Thread serving;
     private final AtomicBoolean peerIsOwnUser = new AtomicBoolean(true);
     private final List<String> called = new java.util.concurrent.CopyOnWriteArrayList<>();
+    private final java.util.concurrent.atomic.AtomicReference<RuntimeException> fault =
+            new java.util.concurrent.atomic.AtomicReference<>();
+    private final java.io.ByteArrayOutputStream errors = new java.io.ByteArrayOutputStream();
+    private final java.io.PrintStream err =
+            new java.io.PrintStream(errors, true, StandardCharsets.UTF_8);
 
     @BeforeEach
     void start() throws Exception {
@@ -51,6 +56,10 @@ class McpHttpServerTest {
                         Tool.of(VarlinkIdl.parse(StandInDaemon.tasks1())),
                         (method, parameters) -> {
                             called.add(method);
+                            RuntimeException failing = fault.get();
+                            if (failing != null) {
+                                throw failing;
+                            }
                             return Map.of();
                         },
                         "0");
@@ -60,7 +69,9 @@ class McpHttpServerTest {
                         token,
                         session,
                         client -> peerIsOwnUser.get(),
-                        Duration.ofMillis(800));
+                        Duration.ofMillis(800),
+                        "t-1",
+                        err);
         serving =
                 Thread.ofPlatform()
                         .daemon()
@@ -132,6 +143,70 @@ class McpHttpServerTest {
         peerIsOwnUser.set(false);
 
         assertThat(exchange(post(LIST, "Bearer " + TOKEN))).as("closed without a byte").isEmpty();
+    }
+
+    // Harm: a connection ended by a fault of porelo-mcp's own leaves porelod's log without a word
+    // of why.
+    @Test
+    void aConnectionEndedByAFaultOfItsOwnLeavesOneLineNamingTheTaskTheClassAndTheMessage()
+            throws Exception {
+        fault.set(new IllegalStateException("marker fault"));
+        String call =
+                ContractToolsTest.request(
+                        1, "tools/call", Map.of("name", "List", "arguments", Map.of()));
+
+        exchange(post(call, "Bearer " + TOKEN));
+        awaitALine();
+        awaitAllPlacesFree();
+
+        assertThat(called).as("the call reached the session").isNotEmpty();
+        assertThat(errors.toString(StandardCharsets.UTF_8))
+                .as("one line: the task, the exception's class and its message, nothing else")
+                .isEqualTo(
+                        "porelo-mcp: t-1: connection failed: java.lang.IllegalStateException:"
+                                + " marker fault\n");
+    }
+
+    // Harm: porelod's log filled with a line for everything a client does: closing mid-request,
+    // stalling past its deadline, or simply being answered.
+    @Test
+    void aClientThatClosesMidRequestStallsOrIsAnsweredLeavesNoLine() throws Exception {
+        String head = post(LIST, "Bearer " + TOKEN);
+        try (SocketChannel client = connect()) {
+            client.write(
+                    ByteBuffer.wrap(
+                            head.substring(0, head.length() - 5).getBytes(StandardCharsets.UTF_8)));
+        }
+        try (SocketChannel stalled = connect()) {
+            Thread.sleep(1_200);
+        }
+        assertThat(status(exchange(post(LIST, "Bearer " + TOKEN))))
+                .as("answered normally")
+                .isEqualTo(200);
+        awaitAllPlacesFree();
+        // Silence cannot be awaited: a line written late would come within this.
+        Thread.sleep(300);
+
+        assertThat(errors.toString(StandardCharsets.UTF_8)).as("nothing written").isEmpty();
+    }
+
+    /** Waits for the line, which is written after the client already saw the connection close. */
+    private void awaitALine() throws InterruptedException {
+        long until = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+        while (!errors.toString(StandardCharsets.UTF_8).endsWith("\n")
+                && System.nanoTime() < until) {
+            Thread.sleep(20);
+        }
+    }
+
+    /** Waits until no connection holds a place; the accepting loop may hold one for the next. */
+    private void awaitAllPlacesFree() throws InterruptedException {
+        int idle = McpHttpServer.MAX_CONNECTIONS - 1;
+        long until = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+        while (server.freePlaces() < idle && System.nanoTime() < until) {
+            Thread.sleep(20);
+        }
+        assertThat(server.freePlaces()).as("every connection done").isGreaterThanOrEqualTo(idle);
     }
 
     // Harm: a second request smuggled behind the first on one connection, framed otherwise than a
@@ -593,7 +668,7 @@ class McpHttpServerTest {
                             return Map.of();
                         },
                         "0");
-        McpHttpServer started = new McpHttpServer(at, token, session, peer, deadline);
+        McpHttpServer started = new McpHttpServer(at, token, session, peer, deadline, "t-1", err);
         Thread thread =
                 Thread.ofPlatform()
                         .daemon()

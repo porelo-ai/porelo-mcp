@@ -102,7 +102,9 @@ final class ServeCommand {
                             token,
                             new McpSession(toolbox, Commands.version()),
                             McpHttpServer.sameUserAs(SocketPlace.check(socket)),
-                            arguments.limits().services(DEADLINE));
+                            arguments.limits().services(DEADLINE),
+                            task,
+                            err);
         } catch (StartRefused ex) {
             err.println("porelo-mcp: " + task + ": " + ex.getMessage());
             return Main.REFUSED;

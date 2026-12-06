@@ -49,6 +49,9 @@ by `porelod` alone; `porelo-mcp` passes every answer and refusal on as it came.
   The gateway on the host connects to it; the task's container never sees it.
 - On every connection it reads the peer's credentials (`SO_PEERCRED`) and closes, without an answer, a connection whose
   peer uid is not its own.
+- A connection that ends by a fault of `porelo-mcp`'s own is named on standard error in one line,
+  `porelo-mcp: <task>: connection failed: <exception class>: <message>`, which carries no token, header or request
+  content. A client that closes, breaks the connection or runs past its deadline leaves no line.
 
 ## The token
 

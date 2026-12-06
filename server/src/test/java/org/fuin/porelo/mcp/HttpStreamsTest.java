@@ -431,7 +431,9 @@ class HttpStreamsTest {
                                         (TOKEN + "\n").getBytes(StandardCharsets.US_ASCII))),
                         session,
                         client -> true,
-                        Duration.ofMillis(800));
+                        Duration.ofMillis(800),
+                        "t-1",
+                        new java.io.PrintStream(java.io.OutputStream.nullOutputStream()));
         serving =
                 Thread.ofPlatform()
                         .daemon()

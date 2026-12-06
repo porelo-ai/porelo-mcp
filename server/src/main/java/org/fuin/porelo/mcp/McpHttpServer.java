@@ -1,6 +1,7 @@
 package org.fuin.porelo.mcp;
 
 import java.io.IOException;
+import java.io.PrintStream;
 import java.net.StandardProtocolFamily;
 import java.net.UnixDomainSocketAddress;
 import java.nio.channels.Channels;
@@ -14,6 +15,7 @@ import java.time.Duration;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
+import org.jspecify.annotations.Nullable;
 
 /**
  * MCP streamable HTTP on a Unix socket, for one task: one request per connection, each connection
@@ -29,6 +31,8 @@ public final class McpHttpServer implements AutoCloseable {
     private final McpEndpoint endpoint;
     private final Predicate<SocketChannel> peer;
     private final Duration deadline;
+    private final String task;
+    private final PrintStream err;
     private final ServerSocketChannel channel;
     private final java.util.concurrent.ScheduledThreadPoolExecutor closer;
     private final java.util.concurrent.Semaphore places =
@@ -49,6 +53,8 @@ public final class McpHttpServer implements AutoCloseable {
      * @param session What answers the messages.
      * @param peer Whether a connected peer is the person's own user.
      * @param deadline How long one connection may take, head and body.
+     * @param task The task's name, for the lines on standard error.
+     * @param err Where a connection that failed by a fault of porelo-mcp's own is named.
      * @throws IOException When the socket cannot be bound or its mode set; nothing is left bound.
      */
     public McpHttpServer(
@@ -56,16 +62,20 @@ public final class McpHttpServer implements AutoCloseable {
             BearerToken token,
             McpSession session,
             Predicate<SocketChannel> peer,
-            Duration deadline)
+            Duration deadline,
+            String task,
+            PrintStream err)
             throws IOException {
         this.socket = socket;
         this.endpoint = new McpEndpoint(token::accepts, session, streaming);
         this.peer = peer;
         this.deadline = deadline;
+        this.task = task;
+        this.err = err;
         this.closer =
                 new java.util.concurrent.ScheduledThreadPoolExecutor(
                         1,
-                        task -> Thread.ofPlatform().daemon().name("mcp-deadline").unstarted(task));
+                        work -> Thread.ofPlatform().daemon().name("mcp-deadline").unstarted(work));
         // A finished connection's deadline leaves the queue at once, not when it would have run.
         closer.setRemoveOnCancelPolicy(true);
         this.channel = ServerSocketChannel.open(StandardProtocolFamily.UNIX);
@@ -136,11 +146,30 @@ public final class McpHttpServer implements AutoCloseable {
     private void handle(SocketChannel client) {
         try (client) {
             serveOne(client);
-        } catch (IOException | RuntimeException ex) {
-            // A connection that broke or ran out of time is simply closed.
+        } catch (IOException ex) {
+            // The client closed, broke the connection or ran out of time: its doing, not a fault.
+        } catch (RuntimeException ex) {
+            failed(ex);
         } finally {
             places.release();
         }
+    }
+
+    /**
+     * Names a connection ended by a fault of porelo-mcp's own in one line, by the exception's class
+     * and message only, its control characters blanked so the line stays one and prints plain.
+     */
+    private void failed(RuntimeException ex) {
+        final @Nullable String message = ex.getMessage();
+        err.println(
+                "porelo-mcp: "
+                        + task
+                        + ": connection failed: "
+                        + ex.getClass().getName()
+                        + (message == null
+                                ? ""
+                                : ": " + message.replaceAll("\\R|\\p{Cntrl}", " ")));
+        err.flush();
     }
 
     private void serveOne(SocketChannel client) throws IOException {
