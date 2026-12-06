@@ -73,7 +73,12 @@ public interface Planner {
         /** The planner answered its description with a status other than 200. */
         NO_DESCRIPTION,
         /** The daemon did not sign a task's request, or its signature or principal is refused. */
-        NOT_SIGNED
+        NOT_SIGNED,
+        /**
+         * The planner answered 503 without its proof and with a Retry-After, as it does to a task's
+         * call while it verifies as many as it may: the call may be sent again after the wait.
+         */
+        BUSY
     }
 
     /** A call that reached no answer of the planner's that can be believed. */
@@ -84,6 +89,9 @@ public interface Planner {
         /** Why. */
         private final Reason reason;
 
+        /** The seconds to wait before asking again, or {@code null} when none was given. */
+        private final @Nullable Integer retryAfter;
+
         /**
          * Says why.
          *
@@ -92,8 +100,34 @@ public interface Planner {
          * @param cause What failed underneath, or {@code null}.
          */
         public Unavailable(Reason reason, String message, @Nullable Throwable cause) {
+            this(reason, message, cause, null);
+        }
+
+        /**
+         * Says why, with the seconds to wait before asking again.
+         *
+         * @param reason Why, in one word.
+         * @param message Why, in words a person reads, never holding the token.
+         * @param cause What failed underneath, or {@code null}.
+         * @param retryAfter The seconds to wait, or {@code null}.
+         */
+        public Unavailable(
+                Reason reason,
+                String message,
+                @Nullable Throwable cause,
+                @Nullable Integer retryAfter) {
             super(message, cause);
             this.reason = reason;
+            this.retryAfter = retryAfter;
+        }
+
+        /**
+         * The seconds to wait before asking again.
+         *
+         * @return The seconds, or {@code null} when none was given.
+         */
+        public @Nullable Integer retryAfter() {
+            return retryAfter;
         }
 
         /**

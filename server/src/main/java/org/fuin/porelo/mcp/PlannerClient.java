@@ -325,6 +325,21 @@ final class PlannerClient implements Planner {
             return new Received(401, new Answer(401, "", "", null));
         }
         final List<String> proofs = response.headers().allValues(PlannerSignature.ANSWER_HEADER);
+        final @Nullable Integer wait =
+                retryAfter(response.headers().firstValue("Retry-After").orElse(null));
+        if (response.statusCode() == 503 && proofs.isEmpty() && wait != null) {
+            // The planner sheds a task's call before judging it, so unproved; believed only as a
+            // bounded wait, nothing of its body.
+            throw new Unavailable(
+                    Reason.BUSY,
+                    "the planner on port "
+                            + address.port()
+                            + " is busy; ask again after "
+                            + wait
+                            + " seconds",
+                    null,
+                    wait);
+        }
         if (!PlannerSignature.answerValid(
                 address.token(), nonce, response.statusCode(), response.body(), proofs)) {
             throw new Unavailable(

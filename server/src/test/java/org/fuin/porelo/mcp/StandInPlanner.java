@@ -40,6 +40,9 @@ final class StandInPlanner implements AutoCloseable {
     /** Whether it signs its answers under its token. */
     volatile boolean signsAnswers = true;
 
+    /** Whether its answers to signed requests carry no proof header at all. */
+    volatile boolean omitsProof;
+
     /** Whether it answers every signed request 401. */
     volatile boolean refusesAll;
 
@@ -255,7 +258,7 @@ final class StandInPlanner implements AutoCloseable {
 
     private void answer(HttpExchange exchange, byte[] nonce, int code, byte[] bytes)
             throws IOException {
-        if (nonce != null) {
+        if (nonce != null && !omitsProof) {
             exchange.getResponseHeaders()
                     .set(
                             PlannerSignature.ANSWER_HEADER,

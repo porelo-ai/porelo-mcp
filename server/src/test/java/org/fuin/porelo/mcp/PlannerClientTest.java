@@ -136,6 +136,67 @@ class PlannerClientTest {
                 .isEqualTo(Planner.Reason.ANSWER_FORGED);
     }
 
+    // Harm: a busy planner's answer to a task's call read as a forgery, so the agent stops trusting
+    // the planner instead of asking again a second later.
+    @Test
+    void anUnprovedServiceUnavailableWithItsWaitIsBusy() throws Exception {
+        final StandInPlanner planner = planner(TOKEN);
+        planner.omitsProof = true;
+        planner.status = 503;
+        planner.retryAfter = "1";
+        planner.body = "{\"title\":\"VerifierBusy\"}";
+
+        final Planner.Unavailable busy =
+                catchThrowableOfType(
+                        Planner.Unavailable.class,
+                        () ->
+                                client(planner::address)
+                                        .call(new Planner.Request("GET", "/projects", null)));
+
+        assertThat(busy).as("refused as unavailable").isNotNull();
+        assertThat(busy.reason()).as("busy, not forged").isEqualTo(Planner.Reason.BUSY);
+        assertThat(busy.retryAfter()).as("the wait it asked for").isEqualTo(1);
+        assertThat(busy.getMessage())
+                .as("says so, and nothing of the body")
+                .contains("busy")
+                .doesNotContain("VerifierBusy")
+                .doesNotContain(TOKEN);
+    }
+
+    // Harm: any unproved answer let through as busy, or a wrong proof forgiven.
+    @Test
+    void anUnprovedAnswerOtherThanABusyOneStaysForged() throws Exception {
+        final StandInPlanner planner = planner(TOKEN);
+        planner.status = 503;
+        planner.retryAfter = "1";
+        planner.signsAnswers = false;
+        final Planner.Reason wrongProof =
+                reason(client(planner::address), new Planner.Request("GET", "/projects", null));
+        planner.signsAnswers = true;
+        planner.omitsProof = true;
+        planner.retryAfter = null;
+        final List<Planner.Reason> noWait = new java.util.ArrayList<>();
+        for (String wait : java.util.Arrays.asList(null, "3601", "soon", "")) {
+            planner.retryAfter = wait;
+            noWait.add(
+                    reason(
+                            client(planner::address),
+                            new Planner.Request("GET", "/projects", null)));
+        }
+        planner.retryAfter = "1";
+        planner.status = 500;
+        final Planner.Reason otherStatus =
+                reason(client(planner::address), new Planner.Request("GET", "/projects", null));
+
+        assertThat(List.of(wrongProof, otherStatus))
+                .as("a wrong proof, another status: forged")
+                .containsOnly(Planner.Reason.ANSWER_FORGED);
+        assertThat(noWait)
+                .as("a 503 without a wait of plain seconds up to an hour: forged")
+                .hasSize(4)
+                .containsOnly(Planner.Reason.ANSWER_FORGED);
+    }
+
     // Harm: a planner that is not running reported as something else, or as tools that answer.
     @Test
     void noAddressFileAndNoListenerAreNamedAsNoPlannerRunning() throws Exception {

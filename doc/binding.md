@@ -244,8 +244,11 @@ window does, and for a task signed by the task's own key, which only `porelod` h
 - Any other status is a tool error named by the problem body's `title` (or `HttpStatus<code>`), with
   `{"status": <code>, "body": <the body>}` as it came. A `Retry-After` header of plain seconds up to 3600, such as the
   planner's while the board loads, is added as `"retryAfter": <seconds>`; any other value is left out, since the
-  planner's proof does not cover its headers. The planner's `VerifierBusy` to a task's call carries no proof at all and
-  ends as `ANSWER_FORGED`, without a wait. No other header is passed on. The planner's 503 `VaultLocked` while
+  planner's proof does not cover its headers. The planner's `VerifierBusy` to a task's call carries no proof
+  at all: a `503` without any `Porelo-Answer` header and with a `Retry-After` of plain seconds (at most 3600) is a
+  JSON-RPC error whose message names `BUSY` and the seconds to wait. Nothing of its body is believed, and the
+  planner's tools stay offered. Any other answer without a proof that holds, a `503` with a wrong one among them, is
+  `ANSWER_FORGED`. No other header is passed on. The planner's 503 `VaultLocked` while
   the Porelo-Vault is locked also names its wait in the body as `parameters.retryAfter` (seconds).
 - A planner that is not running, or that cannot be proved or believed, is named on standard error at start with its
   reason (`NOT_RUNNING`, `ADDRESS_REFUSED`, `PROOF_REFUSED`, ...), and the client is offered no tools; a call that finds

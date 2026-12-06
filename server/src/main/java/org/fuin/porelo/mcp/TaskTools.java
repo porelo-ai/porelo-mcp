@@ -312,6 +312,7 @@ final class TaskTools implements Toolbox {
             case NO_ANSWER -> "the planner did not answer in time";
             case NO_DESCRIPTION -> "the planner did not answer its description";
             case NOT_SIGNED -> "porelod did not sign the task's request for the planner";
+            case BUSY -> "the planner is busy; its tools come back when it can take the call";
         };
     }
 

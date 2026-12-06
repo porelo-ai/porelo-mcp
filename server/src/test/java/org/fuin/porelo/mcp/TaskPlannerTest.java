@@ -338,6 +338,30 @@ class TaskPlannerTest {
                 .containsEntry("reason", "DESCRIPTION_REFUSED");
     }
 
+    // Harm: a task's call meeting a busy planner told the planner's answer was forged, and its
+    // planner tools taken away, instead of being told to ask again.
+    @Test
+    void aTasksCallMeetingABusyPlannerSaysBusyWithItsWaitAndKeepsThePlannersTools()
+            throws Exception {
+        McpSession session = session(Map.of("SignForPlanner", keys.signForPlanner()));
+        tools(session);
+        planner.omitsProof = true;
+        planner.status = 503;
+        planner.retryAfter = "1";
+
+        Map<?, ?> busy = error(session.handle(call(14, "getStory", Map.of("story", "story-a"))));
+        // Listed while still busy, so the tools can only come from the reading kept.
+        List<Map<?, ?>> after = tools(session);
+
+        assertThat((String) busy.get("message"))
+                .as("busy, with the seconds to wait")
+                .contains("BUSY")
+                .contains("ask again after 1 seconds");
+        assertThat(after)
+                .as("the planner's tools stay offered")
+                .anyMatch(tool -> tool.get("name").equals("getStory"));
+    }
+
     // Harm: a task's call signed under another task's name, or under a task of the same name in
     // another project, which the daemon was never to give.
     @ParameterizedTest
