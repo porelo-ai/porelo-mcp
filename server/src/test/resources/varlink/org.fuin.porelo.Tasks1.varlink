@@ -21,9 +21,9 @@
 #
 # NOT IN FORCE YET. Everything below describes what this interface promises once there is a
 # release. There is none: the version is a snapshot, there is no release tag, and the only
-# clients are the daemon and the frontend in this same organisation, changed together by the
+# clients are the daemon and the interface in this same organisation, changed together by the
 # people writing them. Until that stops being true, a method here may be renamed, removed or
-# given a different meaning in place, and the frontend is adapted in the same breath - rather
+# given a different meaning in place, and the interface is adapted in the same breath - rather
 # than growing a Tasks2 to carry a mistake nobody ever depended on.
 #
 # What this exemption does NOT license: silently changing a method while a client still reads
@@ -34,7 +34,7 @@
 # then on the interface only grows, exactly as described below, and a shape that turns out wrong
 # costs a Tasks2 instead of an edit.
 #
-# A fleet is not upgraded at once, so a frontend has to work against a daemon older than
+# A fleet is not upgraded at once, so a client has to work against a daemon older than
 # itself. Three things make that possible, and a client should use all three.
 #
 # 1. The trailing 1 in the interface name is the promise. Within it this interface only ever
@@ -723,7 +723,7 @@ type Task (
   # every commit the task pushes; the task asks for nothing and holds no forge credential.
   builds: []Build,
   # The forge whose builds of this task's pushes are followed, as the project names it under builds.forge
-  # ("github"); "" when the project names none, or the task is not online. With builds empty and buildProblem
+  # ("forge-a"); "" when the project names none, or the task is not online. With builds empty and buildProblem
   # empty, it means no push yet.
   buildReader: string,
   # Why the named reader does not follow them: not installed, would not start, speaks another version of the
@@ -758,7 +758,7 @@ type Right (push, reply, openThreads, resolveThreads, start, stop, done, report,
 type Place (
   # A push at this machine's gate.
   gatePush: ?GatePush,
-  # A pull request by its https address, such as "https://github.com/owner/repo/pull/12": no user, query or
+  # A pull request by its https address, such as "https://forge.example/owner/repo/pull/12": no user, query or
   # fragment, at most 2048 ASCII characters, otherwise org.varlink.service.InvalidParameter. Its host names a
   # forge instance this machine knows, otherwise UnknownForge.
   pullRequest: ?string,
@@ -933,11 +933,11 @@ method Done(task: string, outcome: ?(DONE, BLOCKED), why: ?string) -> ()
 # x-mcp: true
 method Report(task: string, kind: string, text: string) -> (seq: int)
 
-# Signs one request a task's porelo-mcp sends a service its project names under mcp.signed, so that service
-# knows which task wrote. Served only on a task's own socket, and only while its project file's mcp.signed names
+# Signs one request a task's porelo-mcp sends a service its project names in the project file's signed list, so that service
+# knows which task wrote. Served only on a task's own socket, and only while the project file's signed list names
 # a service; any other socket answers MethodNotFound and its description lacks the method. The task is the
 # socket's, never a parameter. service is checked first: one not shaped [a-z][a-z0-9-]*, at most 32 characters,
-# is InvalidParameter naming service, and one mcp.signed does not list is ServiceNotSigned. bytes is the
+# is InvalidParameter naming service, and one the project file's signed list does not name is ServiceNotSigned. bytes is the
 # standard base64 of the request form, at most 4096 bytes decoded, beginning with the label
 # porelo-service-<service>-task-request-1 and a zero byte, else InvalidParameter names bytes; porelod checks the
 # label and the size, never the fields after it. signature is the armored SSHSIG, as ssh-keygen -Y sign writes
@@ -1026,12 +1026,14 @@ method Result(task: string) -> (name: string, state: string, bytes: int, content
 
 # Whose task signed a request to a service, for that service to know who wrote it: the signature verifies in the
 # namespace porelo-service-<service>, through a certificate naming exactly one task of the project, issued by a
-# person the organization lists for the project today, and valid now. service is one the project's mcp.signed
-# lists; it names the namespace, and a caller never gives one. bytes is the request form, its label
+# person the organization lists for the project today, and valid now. service is one the project file's signed list
+# names; it names the namespace, and a caller never gives one. bytes is the request form, its label
 # porelo-service-<service>-task-request-1 and a zero byte first and at most 4096 bytes; signature is the SSH
-# signature over it, not armored. Both are base64, base64url taken too. A service of another shape, a name that is
-# no project's, or a text that is no base64 answers InvalidParameter; a service the project does not list answers
-# ServiceNotSigned. Answered on the person's own socket alone.
+# signature over it, not armored. Both are base64, base64url taken too. A service or project name of another shape,
+# or a text that is no base64, answers InvalidParameter. Where the project's file is on this machine and the service is one the project file's signed list does not name, the answer is ServiceNotSigned, and a file found that cannot be read is CheckImpossible
+# (listingUnreadable); where no file is here the list is not consulted, the namespace already binding the service,
+# since SignFor signs only for a service the project lists, and the signature is judged as always, so a name that is
+# no project of the organization is SignatureRefused (projectNotListed). Answered on the person's own socket alone.
 # x-mcp: false a service's check of who signed a request to it, never an agent's tool
 method VerifySignature(service: string, project: string, bytes: string, signature: string) -> (
   # task:<project>:<task>, the certificate's one principal.
@@ -1065,7 +1067,7 @@ type StartStep (
   step: string,
   # STARTED, WAITING, DONE or FAILED. An unknown one is shown by its text.
   state: string,
-  # One English sentence, such as "Joining the project's conversation on matrix".
+  # One English sentence, such as "Joining the project's conversation on chat".
   text: string,
   # What it waits on, such as "the room's homeserver"; "" when it waits on nothing outside Porelo.
   waitingOn: string,
@@ -1140,7 +1142,7 @@ method Start(
   # Which of the project's repositories this task works on. REQUIRED, and there is no default.
   #
   # A project is a unit of work over one or more repositories, and a task works on exactly one of
-  # them. The project's own repository - where project.yml, the planning and the issues live - is
+  # them. The project's own repository - where project.yml and what the project is run by live - is
   # one of the choices, and is how an agent gets a task for planning. Project.repositories lists
   # what to offer, its own first.
   #
@@ -1780,7 +1782,7 @@ type MissingCredential (
   # What is needed: the instance of the adapter that reads the builds, the service "build" and the function
   # "read-status", the holder (the person), as a credential is found by.
   need: Need,
-  # The adapter that reads the builds, by the name the project's builds.adapter gives it ("github" for one); ""
+  # The adapter that reads the builds, by the name the project's builds.adapter gives it ("forge-a" for one); ""
   # for a task whose record was kept before this field.
   forge: string,
   storeCommand: []string,
@@ -2335,7 +2337,7 @@ error NotItsOwn(task: string, parent: string)
 # prompt, agent, model, minutes, mode, maxTurns, parameters, dryRun and steps; whatever widens what the
 # started task may reach, hold or spend is the project file's or a person's.
 error ParameterNotAllowed(parameter: string)
-# The service named is not one the project lists under mcp.signed, so no task of the project signs for it and no
+# The service named is not one the project file's signed list names, so no task of the project signs for it and no
 # signature for it is judged. 'service' is the name as the call gave it.
 error ServiceNotSigned(service: string)
 # SignFor found no certified key of the task's own: none kept, the vault locked, or a certificate
@@ -2568,12 +2570,12 @@ type RecordsFrom (
 # of them together), so a run of pages reads the record files once; a page whose reading is no longer kept reads
 # them again. A from whose record is then no longer stored answers RecordChanged; a from that is no RecordsFrom the
 # daemon gave answers InvalidParameter naming from.
-# x-mcp: false every task's command lines, a project's whole: the person's planner reads them
+# x-mcp: false every task's command lines, a project's whole: the person's service reads them
 method Records(project: string, since: string, from: ?RecordsFrom) -> (records: []TaskRecord, next: ?RecordsFrom)
 
 # The rest of one record's tool calls, page by page, in the record's order, for the record as Records answered it.
 # Each page fits one message; next is absent when this page holds the record's last call.
-# x-mcp: false every task's command lines, a project's whole: the person's planner reads them
+# x-mcp: false every task's command lines, a project's whole: the person's service reads them
 method RecordCalls(
   project: string,
   # The record's task, startedAt and updatedAt, as Records answered them; updatedAt absent where the record had none.
@@ -3236,7 +3238,7 @@ type PrunedThing (
 type Repository (
   # What Start and the gate methods take as 'repository'.
   name: string,
-  # Whether this is the project's own repository - where project.yml, the planning and the issues
+  # Whether this is the project's own repository - where project.yml and what the project is run by
   # live. Reported rather than left to be worked out by comparing this to the project's name.
   own: bool,
   # Where approved work goes, or "" when it has none. A repository without an upstream is one
@@ -3981,9 +3983,9 @@ method Credentials() -> (
 
 # Where a credential is used: one instance of an adapter, and optionally a part of it.
 type CredentialInstance (
-  # The adapter serving the instance, as Adapters names it: "github", "git" for Porelo's own.
+  # The adapter serving the instance, as Adapters names it: "forge-a", "git" for Porelo's own.
   adapter: string,
-  # Scheme, host and port, ending in "/": "https://github.com/".
+  # Scheme, host and port, ending in "/": "https://forge.example/".
   address: string,
   # A part below the address, without a leading "/": "acme/" for one organization. Absent for the
   # whole instance. A record for a part is chosen over one for the whole.
@@ -3995,7 +3997,7 @@ type CredentialInstance (
 type CredentialException (
   # A service of the instance's adapter: "review", "build", ... or "git", which Porelo's own git adapter
   # serves at every instance whose adapter's describe names a git address (a push key of
-  # github@https://github.com/ is {service: git, functions: [push]}, kind ssh-key).
+  # forge-a@https://forge.example/ is {service: git, functions: [push]}, kind ssh-key).
   service: string,
   # Functions of that service as its describe names them; empty for all of them.
   functions: []string
@@ -4533,7 +4535,7 @@ method Authorizations() -> (
 # back to: a client whose browser is elsewhere forwards that port (ssh -L port:127.0.0.1:port) before opening
 # the link. The last reply is "granted", "refused", "expired" or "failed" (with a detail). The grant is kept
 # in the account's vault, hidden, with who granted it and when; no task holds it. A service that grants a
-# token which never expires and nothing to renew it - GitHub's device flow for an OAuth app - is kept as it
+# token which never expires and nothing to renew it - a forge's device flow for an OAuth app - is kept as it
 # is: "granted", with a detail saying it cannot be revoked from here. One that expires with nothing to renew
 # it is "refused", saying why.
 # x-mcp: false the person's own judgement
@@ -5076,7 +5078,11 @@ method Review(
   cut: ?ReviewCut,
   # Present when files, commits, log or diff holds only its first page; ReviewPage gives the rest. Absent
   # when all of it is here.
-  paged: ?ReviewPaged
+  paged: ?ReviewPaged,
+  # Present when an installed forge adapter gave no usable describe, so what it declares (the CI files it
+  # names) did not take part in the ranking; one line of text for a person for each. Absent when every
+  # adapter answered.
+  warnings: ?[]string
 )
 
 # Where a Review's diff was cut to fit one message.
@@ -5388,7 +5394,7 @@ type ReviewRun (
 # Refused as PlaceUnreadable, UnknownForge, NoPullRequest, for a pull request address the forge does not
 # know as NoSuchPullRequest, and as HeadNotInGate for a pull request whose head the asking task's gate never
 # forwarded; pullRequest or ownPullRequest without task is org.varlink.service.InvalidParameter.
-# x-mcp: false what is open at a place, read for the person's planner
+# x-mcp: false what is open at a place, read for the person's service
 method ReviewOpen(
   project: string,
   place: Place,
@@ -5880,7 +5886,7 @@ type Provider (
 # The models a provider offers this machine, for a person to pick a start's model from.
 #
 # Asked of the provider with the credential the vault holds for it, at the path and in the shape its
-# provider file's 'models' section names (Anthropic's and OpenAI's model list, OpenRouter's with
+# provider file's 'models' section names (a provider's paged list, another's with
 # each model's efforts), never with a key a caller hands over. A provider list wins, including an
 # empty one. Where it gives no list or the ask fails, the selected agent's declared models for
 # this provider answer instead. Without either list, "none" has no models.
@@ -6418,9 +6424,9 @@ method SetUpMessages(project: string) -> (messages: ProjectMessages)
 # Lets a person into a project's conversation with an account made for them, or gives it a new password
 # with reset. Answered once: the login is in this reply and nowhere else, never kept.
 #
-# 'login' is the transport's, passed through as it gave it. For Matrix: homeserver, user, room, password,
-# and loopback ("true" when the homeserver is this machine's loopback) with port - a client elsewhere then
-# forwards that port (ssh -L port:127.0.0.1:port) before its Matrix client reaches the homeserver. 'shown'
+# 'login' is the transport's, passed through as it gave it. For a chat transport, for example: server, user, room, password,
+# and loopback ("true" when the server is this machine's loopback) with port - a client elsewhere then
+# forwards that port (ssh -L port:127.0.0.1:port) before its client reaches the server. 'shown'
 # is what a terminal prints.
 # x-mcp: false who is in a conversation is the person's
 method JoinMessages(
@@ -6448,7 +6454,7 @@ method AdmitMachine(
   machine: string
 ) -> (
   # What the other machine needs to reach this server, for its project's transport settings: for
-  # Matrix homeserver, room and ca_certificate.
+  # a chat transport, for example, server, room and ca_certificate.
   admission: [string]string,
   # What it keeps as its secrets, by the names its transport lists. Never show or log it.
   secrets: [string]string

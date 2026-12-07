@@ -13,7 +13,7 @@ final class StandInDaemon implements AutoCloseable {
 
     /**
      * The real interface as porelo describes it on a socket that signs for no service: the person's
-     * own, or a task's whose project names none under {@code mcp.signed}.
+     * own, or a task's whose project names none under {@code signed}.
      */
     static String tasks1() throws IOException {
         final String whole = tasks1Signing();
@@ -31,7 +31,7 @@ final class StandInDaemon implements AutoCloseable {
 
     /**
      * The real interface, as porelo served it at the commit named beside it, on a task's socket
-     * whose project names a service under {@code mcp.signed}.
+     * whose project names a service under {@code signed}.
      */
     static String tasks1Signing() throws IOException {
         try (var in =
@@ -43,6 +43,61 @@ final class StandInDaemon implements AutoCloseable {
             }
             return new String(in.readAllBytes(), StandardCharsets.UTF_8);
         }
+    }
+
+    /**
+     * The real interface as porelo describes it on a task's socket whose project lists a service
+     * under {@code signed} and has no {@code mcp} section: every method but {@code SignFor} left
+     * out with its comment, every type and error kept.
+     */
+    static String tasks1SignForAlone() throws IOException {
+        final String whole = tasks1Signing();
+        final StringBuilder kept = new StringBuilder();
+        int at = 0;
+        while (true) {
+            final int method = whole.indexOf("\nmethod ", at);
+            if (method < 0) {
+                kept.append(whole, at, whole.length());
+                return kept.toString();
+            }
+            int start = method;
+            while (start > 0 && whole.startsWith("\n#", whole.lastIndexOf('\n', start - 1))) {
+                start = whole.lastIndexOf('\n', start - 1);
+            }
+            final int end = endOfMethod(whole, method + 1);
+            final boolean signFor = whole.startsWith("method " + TaskSigner.NAME + "(", method + 1);
+            kept.append(whole, at, signFor ? end : start);
+            at = end;
+        }
+    }
+
+    /**
+     * Where a method's declaration ends: after its parameters and, when it has them, its replies.
+     */
+    private static int endOfMethod(String text, int from) {
+        int at = closing(text, text.indexOf('(', from));
+        int next = at;
+        while (next < text.length() && Character.isWhitespace(text.charAt(next))) {
+            next++;
+        }
+        if (text.startsWith("->", next)) {
+            at = closing(text, text.indexOf('(', next));
+        }
+        final int line = text.indexOf('\n', at);
+        return line < 0 ? text.length() : line;
+    }
+
+    /** The index just after the parenthesis that closes the one at {@code open}. */
+    private static int closing(String text, int open) {
+        int depth = 0;
+        for (int i = open; i < text.length(); i++) {
+            if (text.charAt(i) == '(') {
+                depth++;
+            } else if (text.charAt(i) == ')' && --depth == 0) {
+                return i + 1;
+            }
+        }
+        throw new IllegalStateException("An unclosed parenthesis in Tasks1 at " + open);
     }
 
     /**

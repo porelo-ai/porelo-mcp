@@ -17,7 +17,7 @@ import org.fuin.porelo.wire.varlink.VarlinkServer;
  */
 final class TaskKeys {
 
-    /** The one service the stand-in's project lists under {@code mcp.signed}. */
+    /** The one service the stand-in's project lists under {@code signed}. */
     static final String SERVICE = "planner";
 
     /**

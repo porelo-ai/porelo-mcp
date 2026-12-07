@@ -262,10 +262,12 @@ window does, and for a task signed by the task's own key, which only `porelod` h
 
 - **The switch.** `serve` looks for the planner beside the daemon's tools only when the task's daemon socket describes
   `org.fuin.porelo.Tasks1.SignFor`. `porelod` carries that method, marked `x-mcp: false`, on a task's own socket only
-  while the task's signed project file names a service under `mcp.signed`; it is never on the person's own socket, and
-  it is never a tool: one the daemon marks for agents all the same is named on standard error and not offered. No
-  argument of `serve` turns it on. porelod announces no list of the services: a project whose `mcp.signed` lacks
-  `planner` gets the refusal `ServiceNotSigned` at the first signature, shown by the status tool.
+  while the task's signed project file names a service under its top-level `signed` key, apart from `mcp`; it is never
+  on the person's own socket, and it is never a tool: one the daemon marks for agents all the same is named on standard
+  error and not offered. A project with `signed` and no `mcp` section gets a task socket that carries `SignFor` alone,
+  and its task is offered the planner's tools only. No argument of `serve` turns it on. porelod announces no list of
+  the services: a project whose `signed` lacks `planner` gets the refusal `ServiceNotSigned` at the first signature,
+  shown by the status tool.
 - **The signature.** For each request, `GET /openapi` included, `porelo-mcp` builds the bytes of form
   `porelo-service-planner-task-request-1`: the label, a zero byte, then each field as its length in four bytes big
   endian and its bytes: the method, the raw request target, `Host`, `Content-Type` (empty when absent), the SHA-256 of

@@ -302,7 +302,7 @@ class TaskPlannerTest {
                 .containsEntry("parameters", Map.of("service", "planner"));
         assertThat((String) content(answer).get("description"))
                 .as("the comment above the error in the socket's interface")
-                .contains("not one the project lists under mcp.signed");
+                .contains("not one the project file's signed list names");
         assertThat(planner.seen)
                 .as("no request but the listener's proof reaches the planner")
                 .allMatch(seen -> seen.startsWith("POST /proof "));

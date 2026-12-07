@@ -25,7 +25,10 @@ final class TaskSigner implements PlannerClient.Signer {
     /** The method's name in the interface's description. */
     static final String NAME = "SignFor";
 
-    /** The service the planner is signed for, as a project lists it under {@code mcp.signed}. */
+    /**
+     * The service the planner is signed for, as a project lists it under its top-level {@code
+     * signed}.
+     */
     static final String SERVICE = "planner";
 
     /**

@@ -226,15 +226,41 @@ class ServeCommandTest {
      */
     static void servesThePlannerSignedByTheTaskKey(
             Path directory, List<String> program, List<Process> processes) throws Exception {
+        servesThePlannerSignedByTheTaskKey(
+                directory, program, processes, StandInDaemon.tasks1Signing(), true);
+    }
+
+    // Harm: a project that lists the planner under signed but has no mcp section never reaching
+    // its planner, or its task offered daemon tools its project never granted.
+    @Test
+    void onASocketThatCarriesSignForAloneItServesThePlannersToolsOnly() throws Exception {
+        String java = ProcessHandle.current().info().command().orElseThrow();
+        servesThePlannerSignedByTheTaskKey(
+                directory,
+                List.of(java, "-cp", System.getProperty("java.class.path"), Main.class.getName()),
+                processes,
+                StandInDaemon.tasks1SignForAlone(),
+                false);
+    }
+
+    /**
+     * As above, on a daemon socket that describes {@code described}; {@code daemonTools} says
+     * whether the daemon's own tools are listed beside the planner's.
+     */
+    static void servesThePlannerSignedByTheTaskKey(
+            Path directory,
+            List<String> program,
+            List<Process> processes,
+            String described,
+            boolean daemonTools)
+            throws Exception {
         Path keyDirectory =
                 PlannerCommandTest.owned(Files.createDirectory(directory.resolve("keys")));
         TaskKeys keys = new TaskKeys(keyDirectory, "task:walk357:t-1");
         try (StandInPlanner planner = new StandInPlanner(PlannerCommandTest.TOKEN);
                 var daemon =
                         new StandInDaemon(
-                                directory,
-                                StandInDaemon.tasks1Signing(),
-                                Map.of("SignFor", keys.signFor()))) {
+                                directory, described, Map.of("SignFor", keys.signFor()))) {
             planner.openApi = PlannerCommandTest.description();
             planner.certifiers = keys.allowed();
             planner.scratch = Files.createDirectory(directory.resolve("scratch"));
@@ -278,9 +304,20 @@ class ServeCommandTest {
             process.destroy();
 
             assertThat(listed)
-                    .as("the daemon's tools and the planner's: %s", started.errors())
-                    .contains("\"name\":\"Start\"")
-                    .contains("\"name\":\"getStory\"");
+                    .as("the planner's tools: %s", started.errors())
+                    .contains("\"name\":\"getStory\"")
+                    .doesNotContain("\"name\":\"" + TaskTools.STATUS + "\"")
+                    .doesNotContain("\"name\":\"" + TaskSigner.NAME + "\"");
+            if (daemonTools) {
+                assertThat(listed)
+                        .as("the daemon's tools beside them")
+                        .contains("\"name\":\"Start\"");
+            } else {
+                assertThat(listed)
+                        .as("no daemon tool on a socket that carries SignFor alone")
+                        .doesNotContain("\"name\":\"Start\"")
+                        .doesNotContain("\"name\":\"List\"");
+            }
             assertThat(called)
                     .as("the planner's answer: %s", started.errors())
                     .contains("\"isError\":false")
