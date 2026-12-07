@@ -86,7 +86,7 @@ an RPM package of its own.
 - **It never parses the `porelo` command line's output and never reads Porelo's files**; it speaks only Varlink to the
   daemon. It reaches the planner of the account on the machine it runs on over the planner's own sockets, through the
   planner's own client `porelo-planner-client`, which holds the sockets' checks and the planner's task form
-  ([doc/binding.md](doc/binding.md#the-persons-planner)); it reads no file of the planner's and holds no token.
+  ([doc/binding.md](doc/binding.md#the-planner-of-this-machine)); it reads no file of the planner's and holds no token.
 - **It never holds a task's key.** A task's planner request is signed by `porelod`'s `SignFor`, for the service
   `planner`, on the task's own daemon socket, whose presence alone looks for the planner's tools there; the project in
   each call is the principal's, never the agent's.

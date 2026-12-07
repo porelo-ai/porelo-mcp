@@ -178,6 +178,37 @@ class PlannerCommandTest {
         }
     }
 
+    // Harm: a planner on another machine reached through an option, a host or an address.
+    @Test
+    void anArgumentNamingAMachineIsRefused() throws Exception {
+        final String java = ProcessHandle.current().info().command().orElseThrow();
+        for (final List<String> extra :
+                List.of(
+                        List.of("--host", "elsewhere"),
+                        List.of("--socket", "/tmp/x"),
+                        List.of("x"))) {
+            final List<String> command =
+                    new ArrayList<>(
+                            List.of(
+                                    java,
+                                    "-cp",
+                                    System.getProperty("java.class.path"),
+                                    Main.class.getName(),
+                                    "planner"));
+            command.addAll(extra);
+            final Ran ran =
+                    run(
+                            command,
+                            owned(
+                                    Files.createDirectories(
+                                            parent.resolve(
+                                                    "r" + extra.size() + extra.get(0).length()))));
+
+            assertThat(ran.code).as("refused: %s", extra).isEqualTo(Main.REFUSED);
+            assertThat(ran.err).as("says why").contains("planner takes no argument");
+        }
+    }
+
     // Harm: an agent told of tools that cannot answer, or a missing planner not named.
     @Test
     void withNoPlannerRunningItOffersNoToolsAndSaysSo() throws Exception {

@@ -8,9 +8,10 @@ Protocol through which an agent calls tools outside itself.
 - **Your tasks, with your own rights**: `porelo-mcp tasks` lets the agent you run yourself list, start, stop and
   watch your tasks and read their logs.
 - **The planner's board**: `porelo-mcp planner` lets it list and read stories and issues, move them and change
-  their fields and texts, while the Porelo window runs the planner.
-- **Tools inside a Porelo task**: `porelod`, the part of Porelo that runs on your computer, starts one `porelo-mcp`
-  for a task when the project file allows it, so a coordinating task can start, follow and stop the tasks it needs.
+  their fields and texts, while the planner runs for your account on that machine.
+- **Tools inside a Porelo task**: `porelod`, the part of Porelo that runs on the machine the task runs on, starts one
+  `porelo-mcp` for a task when the project file allows it, so a coordinating task can start, follow and stop the tasks
+  it needs, and read and change its project's board with that machine's planner.
   Nothing has to be set up for this beyond the package.
 - **Porelo decides**: the agent can do only what Porelo offers to agents, and every answer and every refusal is
   Porelo's own. What a task may call is set in the project's signed project file and decided by `porelod`, never by

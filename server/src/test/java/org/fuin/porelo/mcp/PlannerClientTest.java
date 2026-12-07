@@ -306,6 +306,23 @@ class PlannerClientTest {
         assertThat(failed.reason()).isEqualTo(Planner.Reason.SOCKET_REFUSED);
     }
 
+    // Harm: an account without a login session, whose environment names no runtime directory,
+    // looking for its planner anywhere but its own /run/user/<uid>.
+    @Test
+    void withNoRuntimeDirectoryNamedThePlannerIsLookedForInTheAccountsOwn() throws Exception {
+        final String own = "/run/user/" + SocketPlace.ownUid() + "/porelo-planner/";
+        for (final Map<String, String> environment :
+                List.of(Map.<String, String>of(), Map.of("XDG_RUNTIME_DIR", ""))) {
+            try {
+                assertThat(PlannerClient.sockets(environment).tasks().toString())
+                        .as("found under %s", environment)
+                        .startsWith(own);
+            } catch (Planner.Unavailable | PlannerSockets.Unreachable ex) {
+                assertThat(ex.getMessage()).as("looked for under %s", environment).contains(own);
+            }
+        }
+    }
+
     // Harm: a request line broken by a method no description names.
     @Test
     void aMethodThatIsNotOneUpperCaseWordIsNeverSent() {

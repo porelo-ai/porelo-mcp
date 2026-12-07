@@ -191,7 +191,7 @@ client may use either.
   - A client whose `Accept` takes no `text/event-stream` (its media range in any case, without `q=0`) gets one
     answer, as without a token.
 
-## The person's planner
+## The planner of this machine
 
 `porelo-mcp` calls the planner of the account it runs under, on the machine it runs on, by the planner's own contract
 (its `planner.yaml`), through the planner's client `porelo-planner-client`, which holds the sockets' checks, HTTP over
@@ -204,6 +204,12 @@ them and the task form below. It reads no file of the planner's and holds no tok
   - a path longer than a socket's 107 bytes is refused.
 
   No socket means no planner runs (`NOT_RUNNING`); anything else is refused by name (`SOCKET_REFUSED`).
+- **Which machine.** It reaches no planner but the one of the account it runs under on the machine it runs on: it
+  takes no option, host name or address for it. For a task that is the planner of the person's account on the
+  machine the task runs on, also when that account has no login session and the planner runs as its user service, and
+  also when the person's own computer runs a planner of its own. `porelo-mcp planner` over stdio reaches the planner
+  of the machine the client runs on, and what it writes there has the person as its maker. A project that planner
+  does not plan is its refusal `404 NoSuchProject`, which reaches the agent as it came.
 - **Which socket.** Over stdio, `porelo-mcp planner` calls `planner.sock`, whose mode and folder are the access: no
   token, no signature, no proof. For a task, `serve` calls `tasks.sock` alone, every request signed by the task's key
   (see [The planner on a task's socket](#the-planner-on-a-tasks-socket)). Neither ever opens the other's socket.

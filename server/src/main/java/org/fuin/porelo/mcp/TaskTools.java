@@ -10,8 +10,8 @@ import org.fuin.porelo.wire.varlink.VarlinkException;
 import org.jspecify.annotations.Nullable;
 
 /**
- * A task's tools on its own socket: the daemon's, and the person's planner's operations that take a
- * project, each signed by the task's key through the daemon. The planner's description is read at
+ * A task's tools on its own socket: the daemon's, and this machine's planner's operations that take
+ * a project, each signed by the task's key through the daemon. The planner's description is read at
  * the first look at the tools and again while it could not be read, so a planner started after the
  * task is offered; until then its tools are absent and the daemon's keep working. A planner found
  * gone by a call is read anew at the next look, so its tools are absent again while it does not
@@ -261,7 +261,7 @@ final class TaskTools implements Toolbox {
     private static Tool statusTool(Map<String, Object> why) {
         final StringBuilder said =
                 new StringBuilder(
-                        "Why the person's planner's tools are not offered to this task. Call it to"
+                        "Why the planner's tools of this machine are not offered to this task. Call it to"
                                 + " read again: once the planner can be reached, its tools are"
                                 + " offered and this tool is gone.");
         if (!why.isEmpty()) {

@@ -1,22 +1,22 @@
 # Planner MCP
 
-`porelo-mcp planner` lets your AI coding agent read and update your project's planning board over MCP while the Porelo
-window runs the planner.
+`porelo-mcp planner` lets your AI coding agent read and update your project's planning board over MCP while the planner
+runs for your account on that machine, started by the Porelo window or as your user service.
 
 - **Stories and issues**: list, search, and read stories, issues, and their structured text parts without editing Git
   files by hand.
 - **Safe edits**: write issue texts, fields, blockers, and state moves with version checks so concurrent changes are
   not overwritten.
 - **Workflow rules**: inspect workflow states, list story rule breaches, and preview or save warning corrections.
-- **On your computer only**: `porelo-mcp planner` talks to the planner of your account on the machine it runs on, over
-  the planner's own socket, which only your account can open. It is never offered inside a Porelo task: an agent in a
-  task reaches the planner through its own task socket, when its signed project file lists `planner` under `signed`
-  and its key is certified.
+- **On the machine it runs on**: `porelo-mcp planner` talks to the planner of your account on the machine it runs on,
+  over the planner's own socket, which only your account can open, and what it writes there has you as its maker. It
+  is never offered inside a Porelo task: an agent in a task reaches the planner of the machine the task runs on
+  through its own task socket, when its signed project file lists `planner` under `signed` and its key is certified.
 
 ## How to add it
 
 1. Install the `porelo-mcp` package (see [How it is installed](index.md#how-it-is-installed)).
-2. Open the Porelo window so the planner is running for your project.
+2. Make sure the planner runs for your account: open the Porelo window, or run it as your user service.
 3. Add it to your agent. In Claude Code:
 
    ```sh
@@ -28,7 +28,7 @@ window runs the planner.
 `porelo-mcp planner` finds the planner's socket in your runtime directory before every call and checks that only your
 account could have made it.
 
-In detail: [The person's planner](binding.md#the-persons-planner)
+In detail: [The planner of this machine](binding.md#the-planner-of-this-machine)
 
 ## You want to see what is on the board
 

@@ -179,22 +179,34 @@ class TaskPlannerTest {
     }
 
     // Harm: a refusal of the planner turned into something else, so the agent believes a wrong
-    // state.
-    @Test
-    void aPersonOnlyRefusalReachesTheAgentWithItsNameStatusAndBodyUnchanged() throws Exception {
-        planner.status = 403;
-        planner.body = "{\"title\":\"PersonOnly\",\"item\":\"story-a\",\"to\":\"Finished\"}";
+    // state, or a project this machine's planner does not plan shown as anything but its refusal.
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                "403 {\"title\":\"PersonOnly\",\"item\":\"story-a\",\"to\":\"Finished\"}",
+                "404 {\"type\":\"urn:porelo-planner:NoSuchProject\",\"title\":\"NoSuchProject\","
+                        + "\"status\":404,\"detail\":\"walk357\",\"parameters\":{\"project\":\"walk357\"}}"
+            })
+    void aPlannerRefusalReachesTheAgentWithItsNameStatusAndBodyUnchanged(String refusal)
+            throws Exception {
+        int status = Integer.parseInt(refusal.substring(0, 3));
+        planner.status = status;
+        planner.body = refusal.substring(4);
         McpSession session = session(Map.of("SignFor", keys.signFor()));
 
         Map<?, ?> answer = result(session.handle(call(3, "getStory", Map.of("story", "story-a"))));
 
+        String name = (String) ((Map<?, ?>) Json.parse(planner.body)).get("title");
         assertThat(answer.get("isError")).as("a tool error").isEqualTo(true);
         assertThat(answer.get("structuredContent"))
                 .as("name, status and body as the planner sent them")
                 .isEqualTo(
                         Json.parseDecimals(
-                                "{\"error\":\"PersonOnly\",\"parameters\":{\"status\":403,"
-                                        + "\"body\":"
+                                "{\"error\":\""
+                                        + name
+                                        + "\",\"parameters\":{\"status\":"
+                                        + status
+                                        + ",\"body\":"
                                         + planner.body
                                         + "}}"));
     }

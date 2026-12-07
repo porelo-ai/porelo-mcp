@@ -5,7 +5,7 @@ gate pushes over MCP, the Model Context Protocol.
 
 - **On your own computer**: `porelo-mcp tasks` runs as a local MCP server so your agent can control tasks with your own
   rights.
-- **Inside a Porelo task**: `porelod`, the Porelo daemon on your computer, starts `porelo-mcp` for a task when the
+- **Inside a Porelo task**: `porelod`, the Porelo daemon on the machine the task runs on, starts `porelo-mcp` for a task when the
   project's signed project file allows it, so a coordinating task can start, follow, and stop other tasks.
 - **Live updates or single replies**: your agent can stream task changes and log lines as they arrive, or ask once for
   a snapshot.
