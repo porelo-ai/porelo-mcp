@@ -87,9 +87,9 @@ an RPM package of its own.
   daemon. The one file it reads is the person's planner's address file, to call the planner, and it reads it through
   the planner's own client `porelo-planner-client`, which holds the planner's signed forms as well
   ([doc/binding.md](doc/binding.md#the-persons-planner)).
-- **It never holds a task's key.** A task's planner request is signed by `porelod`'s `SignForPlanner` on the task's
-  own daemon socket, whose presence alone offers the planner's tools there; the project in each call is the
-  principal's, never the agent's.
+- **It never holds a task's key.** A task's planner request is signed by `porelod`'s `SignFor`, for the service
+  `planner`, on the task's own daemon socket, whose presence alone looks for the planner's tools there; the project in
+  each call is the principal's, never the agent's.
 - **No secret value ever leaves through it.** The contract gives none, and a tool that would carry one is a fault of the
   contract, raised with porelo.
 - **It never listens on TCP.** For a task it serves MCP over HTTP on a Unix socket of mode `0600`, with a bearer token

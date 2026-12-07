@@ -1,0 +1,2 @@
+title: 'A task''s planner requests are signed by porelod''s general SignFor for the service "planner", in the namespace porelo-service-planner; serve looks for the planner while the task''s socket offers SignFor, which porelod does while the project lists a service under mcp.signed, and a project that lists another service only reads porelod''s ServiceNotSigned in plannerStatus.'
+type: changed

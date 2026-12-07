@@ -53,7 +53,7 @@ class AgentMarkerTest {
     // wrote them, so a method meant for agents goes missing or one kept from them is offered.
     @Test
     void everyMethodOfThePinnedContractCarriesAMarkerThisProgramReads() throws Exception {
-        final String contract = StandInDaemon.tasks1();
+        final String contract = StandInDaemon.tasks1Signing();
         final ByteArrayOutputStream said = new ByteArrayOutputStream();
 
         final List<Tool> tools =

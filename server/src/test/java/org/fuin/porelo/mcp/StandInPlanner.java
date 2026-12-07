@@ -81,7 +81,8 @@ final class StandInPlanner implements AutoCloseable {
 
     private static final Pattern TASK_SIGNED =
             Pattern.compile(
-                    "porelo-planner-task-request-1;t=([0-9]+);n=([A-Za-z0-9_-]{22});s=([A-Za-z0-9_-]+)");
+                    Pattern.quote(TaskKeys.LABEL)
+                            + ";t=([0-9]+);n=([A-Za-z0-9_-]{22});s=([A-Za-z0-9_-]+)");
 
     StandInPlanner(String token) throws IOException {
         this.token = token;

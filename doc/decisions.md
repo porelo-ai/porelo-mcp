@@ -102,7 +102,7 @@ task request) only through `org.fuin.porelo:porelo-planner-client`, the planner'
 - The jar depends on the JDK and JSpecify alone and uses no reflection, so the native executable needs no
   reachability metadata for it.
 - What stays here: the time limits, the mapping of failures to `NOT_RUNNING`, `ADDRESS_REFUSED`, `UNREACHABLE` and
-  `NO_ANSWER`, and the signer seam, whose task signer has `porelod`'s `SignForPlanner` sign the bytes the jar builds.
+  `NO_ANSWER`, and the signer seam, whose task signer has `porelod`'s `SignFor` sign, for the service `planner`, the bytes the jar builds.
   `PlannerFormsTest` refuses a class of `porelo-mcp` that holds a form label or the address file's name.
 
 What would change the answer: a planner form that cannot be built without a dependency the native executable cannot

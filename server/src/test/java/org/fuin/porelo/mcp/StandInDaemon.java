@@ -11,8 +11,29 @@ import org.fuin.porelo.wire.varlink.VarlinkServer;
 /** A daemon for the tests: a real Varlink server on a Unix socket, serving a given description. */
 final class StandInDaemon implements AutoCloseable {
 
-    /** The real interface, as porelo served it at the commit named beside it. */
+    /**
+     * The real interface as porelo describes it on a socket that signs for no service: the person's
+     * own, or a task's whose project names none under {@code mcp.signed}.
+     */
     static String tasks1() throws IOException {
+        final String whole = tasks1Signing();
+        final int method = whole.indexOf("\nmethod " + TaskSigner.NAME + "(");
+        if (method < 0) {
+            throw new IllegalStateException("Tasks1 declares no " + TaskSigner.NAME);
+        }
+        int start = method;
+        while (start > 0 && whole.startsWith("\n#", whole.lastIndexOf('\n', start - 1))) {
+            start = whole.lastIndexOf('\n', start - 1);
+        }
+        final int end = whole.indexOf('\n', method + 1);
+        return whole.substring(0, start) + (end < 0 ? "" : whole.substring(end + 1));
+    }
+
+    /**
+     * The real interface, as porelo served it at the commit named beside it, on a task's socket
+     * whose project names a service under {@code mcp.signed}.
+     */
+    static String tasks1Signing() throws IOException {
         try (var in =
                 StandInDaemon.class.getResourceAsStream(
                         "/varlink/org.fuin.porelo.Tasks1.varlink")) {

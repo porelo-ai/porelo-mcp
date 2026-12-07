@@ -211,15 +211,18 @@ class ServeCommandTest {
 
             assertThat(answer).as("the daemon's tools").contains("\"name\":\"Start\"");
             assertThat(answer).as("no planner tool").doesNotContain("\"name\":\"getStory\"");
+            assertThat(answer)
+                    .as("no status tool either")
+                    .doesNotContain("\"name\":\"" + TaskTools.STATUS + "\"");
             assertThat(planner.seen).as("the planner never asked").isEmpty();
         }
     }
 
     /**
-     * Starts {@code serve} by the given command on a daemon socket that serves {@code
-     * SignForPlanner}, beside a planner that verifies with {@code ssh-keygen}, and checks that the
-     * planner's tools are listed without a project and a call reaches the principal's project
-     * signed by the task's key.
+     * Starts {@code serve} by the given command on a daemon socket that serves {@code SignFor},
+     * beside a planner that verifies with {@code ssh-keygen}, and checks that the planner's tools
+     * are listed without a project and a call reaches the principal's project signed by the task's
+     * key.
      */
     static void servesThePlannerSignedByTheTaskKey(
             Path directory, List<String> program, List<Process> processes) throws Exception {
@@ -230,8 +233,8 @@ class ServeCommandTest {
                 var daemon =
                         new StandInDaemon(
                                 directory,
-                                TaskPlannerTest.tasks1Signing(),
-                                Map.of("SignForPlanner", keys.signForPlanner()))) {
+                                StandInDaemon.tasks1Signing(),
+                                Map.of("SignFor", keys.signFor()))) {
             planner.openApi = PlannerCommandTest.description();
             planner.certifiers = keys.allowed();
             planner.scratch = Files.createDirectory(directory.resolve("scratch"));

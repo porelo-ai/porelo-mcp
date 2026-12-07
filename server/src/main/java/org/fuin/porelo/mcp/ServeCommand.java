@@ -66,7 +66,7 @@ final class ServeCommand {
             final String description = daemon.describe(Commands.INTERFACE);
             final List<Tool> tools = withoutSigning(Commands.toolsOf(description, err), err);
             toolbox =
-                    signsForPlanner(description)
+                    looksForPlanner(description)
                             ? taskTools(
                                     tools,
                                     description,
@@ -146,17 +146,18 @@ final class ServeCommand {
     }
 
     /**
-     * Whether the task's daemon socket signs planner requests for the task: it describes {@code
-     * SignForPlanner} only when the task's signed project file lets the task reach the planner.
+     * Whether the task's daemon socket may sign planner requests for the task: it describes {@code
+     * SignFor} only while the task's signed project file names a signed service, and refuses a
+     * service it does not name, which the status tool then shows.
      */
-    private static boolean signsForPlanner(String description) {
+    private static boolean looksForPlanner(String description) {
         return VarlinkIdl.parse(description).methods().stream()
                 .anyMatch(method -> method.name().equals(TaskSigner.NAME));
     }
 
     /**
-     * The tools but {@code SignForPlanner}, which signs whatever bytes it is given and is this
-     * program's own call: a marker that offers it is named and refused here too.
+     * The tools but {@code SignFor}, which signs any request form of a listed service it is given
+     * and is this program's own call: a marker that offers it is named and refused here too.
      */
     static List<Tool> withoutSigning(List<Tool> tools, PrintStream err) {
         final List<Tool> kept = new ArrayList<>();

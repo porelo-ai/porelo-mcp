@@ -12,18 +12,21 @@ import org.jspecify.annotations.Nullable;
 
 /**
  * Signs a task's planner requests by its own key, which only the daemon holds: each request's bytes
- * go to {@code SignForPlanner} on the task's daemon socket, and its armored SSHSIG comes back in
- * {@code Porelo-Task-Signature}. The principal the daemon answers names the task's project, which
- * fills every tool's {@code project}; it must name the task whose container {@code --task} gives,
- * so it never changes.
+ * go to {@code SignFor} for the service {@value #SERVICE} on the task's daemon socket, and its
+ * armored SSHSIG comes back in {@code Porelo-Task-Signature}. The principal the daemon answers
+ * names the task's project, which fills every tool's {@code project}; it must name the task whose
+ * container {@code --task} gives, so it never changes.
  */
 final class TaskSigner implements PlannerClient.Signer {
 
-    /** The daemon's method that signs for the planner. */
-    static final String METHOD = Commands.INTERFACE + ".SignForPlanner";
+    /** The daemon's method that signs for a service the task's project lists. */
+    static final String METHOD = Commands.INTERFACE + ".SignFor";
 
     /** The method's name in the interface's description. */
-    static final String NAME = "SignForPlanner";
+    static final String NAME = "SignFor";
+
+    /** The service the planner is signed for, as a project lists it under {@code mcp.signed}. */
+    static final String SERVICE = "planner";
 
     /**
      * A task's principal, its project and task in Porelo's own name forms, which hold no {@code _}:
@@ -57,7 +60,14 @@ final class TaskSigner implements PlannerClient.Signer {
         final byte[] bytes = PlannerSignature.taskRequestBytes(request, address.token());
         final Map<String, Object> reply;
         try {
-            reply = daemon.call(METHOD, Map.of("bytes", Base64.getEncoder().encodeToString(bytes)));
+            reply =
+                    daemon.call(
+                            METHOD,
+                            Map.of(
+                                    "service",
+                                    SERVICE,
+                                    "bytes",
+                                    Base64.getEncoder().encodeToString(bytes)));
         } catch (VarlinkException ex) {
             final String refusal = ex.getErrorName();
             throw new Planner.Unavailable(
@@ -73,14 +83,14 @@ final class TaskSigner implements PlannerClient.Signer {
         }
         if (!(reply.get("signature") instanceof String armored)
                 || !(reply.get("principal") instanceof String named)) {
-            throw notSigned("SignForPlanner answered no signature and principal");
+            throw notSigned(NAME + " answered no signature and principal");
         }
         principal(named);
         final String header;
         try {
             header = PlannerSignature.taskHeader(request.time(), request.nonce(), armored);
         } catch (IllegalArgumentException ex) {
-            throw notSigned("SignForPlanner answered " + ex.getMessage());
+            throw notSigned(NAME + " answered " + ex.getMessage());
         }
         return Map.of(PlannerSignature.TASK_HEADER, header);
     }
@@ -102,10 +112,10 @@ final class TaskSigner implements PlannerClient.Signer {
     private void principal(String named) {
         final Matcher matched = PRINCIPAL.matcher(named);
         if (!matched.matches()) {
-            throw notSigned("SignForPlanner named the principal " + Json.write(named));
+            throw notSigned(NAME + " named the principal " + Json.write(named));
         }
         if (!(CONTAINER_PREFIX + matched.group(1) + "_" + matched.group(2)).equals(container)) {
-            throw notSigned("SignForPlanner signed as " + named + ", not as the task " + container);
+            throw notSigned(NAME + " signed as " + named + ", not as the task " + container);
         }
         principal = named;
     }

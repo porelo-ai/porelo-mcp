@@ -30,7 +30,9 @@ class PlannerFormsTest {
         final List<String> holding = new ArrayList<>();
         for (final Path file : classes) {
             final String text = new String(Files.readAllBytes(file), StandardCharsets.ISO_8859_1);
-            if (text.contains("porelo-planner-") || text.contains("planner.json")) {
+            if (text.contains("porelo-planner-")
+                    || text.contains("porelo-service-")
+                    || text.contains("planner.json")) {
                 holding.add(root.relativize(file).toString());
             }
         }

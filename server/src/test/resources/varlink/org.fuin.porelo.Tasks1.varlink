@@ -275,8 +275,8 @@ type ClearedItem (
 # A deploy key this machine made for one repository: the public half, for a person or an interface to
 # register at the forge. The secret half never leaves this machine's vault.
 type MachineDeployKey (
-  # Its vault entry.
-  entry: string,
+  # The id of the credential that holds its secret half.
+  credential: string,
   repository: string,
   # The repository's upstream it is declared for.
   upstream: string,
@@ -535,6 +535,9 @@ type Task (
   # for a task started before this field existed, where nothing recorded one and inventing an
   # answer would be worse than admitting there is none.
   mode: string,
+  # Whether the task was started without an agent (Start.noAgent): its agent is "" and its mode SHELL, and no
+  # agent can be started in it.
+  noAgent: bool,
   # What an unattended task was asked to do, or the first turn an attended task was started with.
   # Kept after it has finished, because "what was this asked to do" is a question people have
   # about a task that is over. "" for a shell, and for an attended task started without one.
@@ -622,6 +625,9 @@ type Task (
   # resume and through a restart of the caller, the daemon and the machine, and carried by a task
   # whose start failed once its container was made.
   callerKey: string,
+  # When its work record was last written, as TaskRecord.updatedAt, so Watch sends the row again once a run's end, a
+  # stop or a removal is in the record. Absent without a record, and where the record cannot be read.
+  recordUpdatedAt: ?string,
   # Whether this task's own work is on the gate's waiting list, using its recorded class.
   # 1 when its recorded ref waits for review, 0 otherwise. An online task's ordinary push passes
   # on at once. Rescued refs remain in the gate's queue; a name suffix alone does not link a task.
@@ -733,8 +739,6 @@ type Task (
   rights: []Right,
   # The tasks whose landed work it reads, as its start recorded them; [] for none.
   readLanded: []string,
-  # The account its start recorded for a pull request; author for a start that named none.
-  writeAs: (author, review),
   # Whether it has the project's services, as its start recorded it.
   projectServices: bool,
   # Where the task's current or last run works, as Start's place took it. A start that named none
@@ -767,7 +771,11 @@ type GatePush (
   # The project's repository; absent for the task's own.
   repository: ?string,
   # The push's name, which is its task's name (PendingPush.name).
-  name: string
+  name: string,
+  # The full commit (40 or 64 lower-case hex digits) the push's head must still be, for another task's waiting
+  # push only: a start that tries reviewed work names the commit reviewed, and is refused as PlaceUnreadable
+  # MovedSinceReview when the head has moved since. Absent: whatever its head is.
+  commit: ?string
 )
 
 # The build of one commit the task pushed, as Porelo handed it into the task: build-<first 12 of commit>.txt in
@@ -925,12 +933,85 @@ method Done(task: string, outcome: ?(DONE, BLOCKED), why: ?string) -> ()
 # x-mcp: true
 method Report(task: string, kind: string, text: string) -> (seq: int)
 
+# Signs one request a task's porelo-mcp sends a service its project names under mcp.signed, so that service
+# knows which task wrote. Served only on a task's own socket, and only while its project file's mcp.signed names
+# a service; any other socket answers MethodNotFound and its description lacks the method. The task is the
+# socket's, never a parameter. service is checked first: one not shaped [a-z][a-z0-9-]*, at most 32 characters,
+# is InvalidParameter naming service, and one mcp.signed does not list is ServiceNotSigned. bytes is the
+# standard base64 of the request form, at most 4096 bytes decoded, beginning with the label
+# porelo-service-<service>-task-request-1 and a zero byte, else InvalidParameter names bytes; porelod checks the
+# label and the size, never the fields after it. signature is the armored SSHSIG, as ssh-keygen -Y sign writes
+# it, in the namespace porelo-service-<service>, made with the task's key and naming its certificate, read from
+# the vault at each call; principal is task:<project>:<task>. TaskUncertified when the task has no key or
+# certificate, its certificate names another principal, or the vault is locked; CertificateEnded when the
+# certificate is no longer valid. Nothing is kept of the call.
+# x-mcp: false porelo-mcp's own call to sign for a service, never an agent's tool
+method SignFor(service: string, bytes: string) -> (signature: string, principal: string)
+
 # The reports after `after` (all when absent), oldest first, at most 1 MiB; `more` when some were
 # left out. Kept as long as the task's records (records.kept_days), a removed task's included. Porelo
 # keeps nothing about who read what: a reader keeps the last seq it took. last is the task's last
 # sequence number.
 # x-mcp: false what any task reported back, for whoever started it: never another agent's prompt
 method Reports(task: string, after: ?int) -> (reports: []TaskReport, last: int, more: bool)
+
+# A picture a task showed its person, as Porelo kept it: Porelo's own copy, named by Porelo's number.
+type ShownDraft (
+  # The task's own sequence, 1, 2, ...; never reused, also after the task is removed.
+  number: int,
+  # When the host kept it, ISO-8601 UTC.
+  at: string,
+  # png, jpeg, webp, gif or svg, as Porelo read it from the bytes, never from the file's name.
+  kind: string,
+  # The kept bytes; for an svg, the cleaned ones.
+  size: int,
+  # Lower-case hex SHA-256 of the kept bytes; for an svg, of the cleaned ones.
+  sha256: string,
+  # In pixels, read from the picture's header; for an svg from its root's width and height, else its
+  # viewBox, and absent when it states none.
+  width: ?int,
+  height: ?int,
+  # The file name the agent gave, cleaned to display text (at most 128 characters, no control or
+  # bidirectional characters, no path). Shown only as text: never a path, link or name to open.
+  name: string,
+  # true when this draft was pushed out past limits.shown: Porelo no longer keeps it, and ShownContent
+  # answers NoSuchDraft for it. Absent otherwise.
+  dropped: ?bool
+)
+
+# The task shows its person a picture: a file in its /workspace. The daemon takes a copy out of the
+# container, never following a link, keeps it only when its bytes are a PNG, JPEG, WebP, GIF or SVG
+# within limits.shown_bytes, and numbers it in the task's own sequence. An SVG is parsed on the host
+# and written anew from an allowlist: no script, event handler, foreignObject, style element, link,
+# animation or reference outside the file; only the cleaned SVG is kept. On the task socket only, and
+# there only when the project's mcp.methods includes Show: without it the socket does not carry the
+# method (org.varlink.service.MethodNotFound). NotAllowed when the project's limits.shown is 0; task
+# must be that socket's task, else NotItsOwn. Past limits.shown the oldest draft is pushed out. path is
+# absolute under /workspace or relative to it; one that leaves it (.., a link) is FileNameRefused.
+# NotAPicture names the kind seen: png, jpeg, webp or gif for one whose header states more than 16384
+# pixels a side or 100000000 in all, or whose bytes end with its header; "svg" for an SVG of an XML
+# version other than 1.0, with a DOCTYPE, an entity, a processing instruction other than the XML
+# declaration, more than 10,000 elements, a depth over 64, or one too costly to draw (use references
+# adding more than 10,000 instances or leading back to themselves, a filter value past its bound, a
+# side over 16,384 pixels). PictureTooLarge names the bound, also for an SVG whose cleaned bytes
+# exceed it.
+# x-mcp: true
+method Show(task: string, path: string) -> (number: int)
+
+# The task's kept drafts, oldest first, then, called with "more", one answer per change: a new draft,
+# or one it was sent pushed out, again with dropped: true; each change is sent once. A draft kept and
+# pushed out again between two looks, about twice a second, may never be sent. Without "more" it
+# answers once with every kept draft. The drafts of a removed task are kept too: neither removing
+# the task nor records.kept_days removes them, only limits.shown pushes them out. Never over a task
+# socket.
+# x-mcp: false a task's pictures are for its person, never another agent's prompt
+method Shown(task: string) -> (drafts: []ShownDraft)
+
+# The kept bytes of one draft from offset (0 when absent), standard base64, at most 262,144 bytes
+# decoded per answer; more when bytes follow. NoSuchDraft for a number not kept. Never over a task
+# socket.
+# x-mcp: false a task's pictures are for its person, never another agent's prompt
+method ShownContent(task: string, number: int, offset: ?int) -> (data: string, more: bool)
 
 # The file a task hands back, as the host took it, read from this machine's files alone: also after
 # its container is gone and after the task was removed, until the next start of its name, which
@@ -942,6 +1023,23 @@ method Reports(task: string, after: ?int) -> (reports: []TaskReport, last: int, 
 # nothing was kept for.
 # x-mcp: false what any task handed back, another project's too, for the person to read
 method Result(task: string) -> (name: string, state: string, bytes: int, content: ?string)
+
+# Whose task signed a request to a service, for that service to know who wrote it: the signature verifies in the
+# namespace porelo-service-<service>, through a certificate naming exactly one task of the project, issued by a
+# person the organization lists for the project today, and valid now. service is one the project's mcp.signed
+# lists; it names the namespace, and a caller never gives one. bytes is the request form, its label
+# porelo-service-<service>-task-request-1 and a zero byte first and at most 4096 bytes; signature is the SSH
+# signature over it, not armored. Both are base64, base64url taken too. A service of another shape, a name that is
+# no project's, or a text that is no base64 answers InvalidParameter; a service the project does not list answers
+# ServiceNotSigned. Answered on the person's own socket alone.
+# x-mcp: false a service's check of who signed a request to it, never an agent's tool
+method VerifySignature(service: string, project: string, bytes: string, signature: string) -> (
+  # task:<project>:<task>, the certificate's one principal.
+  principal: string,
+  project: string,
+  # The task's name within the project.
+  task: string
+)
 
 # The same answer, again whenever it changes.
 #
@@ -990,6 +1088,12 @@ type StartStep (
 # from having hung. Start answers when its start has ended, "now" given or not; meanwhile the task is
 # in List and Watch with its phase set, and Tail reads the output.
 #
+# On a host, a start that creates a task first has the host follow central once ('porelo host follow') and is
+# refused with exitCode 69, reason "central_behind", before anything is made unless the host's copy of the
+# repository then holds central's main: a copy behind central that the follow could not move (a change of its
+# workflows), one that diverged from it, or a standing that cannot be read. Its line names the way back. A task
+# brought back is not asked. CanStart does not ask the host to follow and does not answer this.
+#
 # The task outlives this call and this connection either way. Closing the socket mid-build does not
 # cancel it; List shows it afterwards.
 # x-mcp: true
@@ -1020,6 +1124,15 @@ method Start(
   # Missing other credentials (forge, builds, other grants) never cause this wait.
   # Omitted or false refuses immediately. Not offered through a task's MCP start.
   waitForSignIn: ?bool,
+  # Stops and keeps the task when its session's shell exits normally. Omitted means false.
+  # A detach or interrupt keeps it running. Refused with exitCode 64 beside rm. A start that
+  # cannot record either choice ends with exitCode 70 and nothing started.
+  # Not offered through a task's MCP start.
+  stopOnExit: ?bool,
+  # Ends the session when its agent ends, with no shell left, and stops and keeps the task.
+  # Implies stopOnExit. Omitted means false. Refused with exitCode 64 unless mode is AGENT; an
+  # omitted mode is SHELL, or UNATTENDED with a prompt. Not offered through a task's MCP start.
+  endWithAgent: ?bool,
   # Lifetime of the gate token. Default: 8.
   tokenHours: ?int,
   # Upstream to gate against. Default: the project's own.
@@ -1041,9 +1154,12 @@ method Start(
   credentials: ?[string]string,
   # Values for what project.yml declares under 'parameters:', by name. Each is checked against its
   # declaration before anything is made, a declared default fills one left out, and the task records each
-  # with the origin the client gives ("client" when it gives none). Refused when a value is not allowed, names nothing declared, or a required one
-  # is missing: CanStart answers PARAMETER_REFUSED. A task brought back keeps the values it was made with
-  # and refuses new ones.
+  # with the origin the client gives ("client" when it gives none). Refused when a value is not allowed, names
+  # nothing declared, or a required one is missing: CanStart answers PARAMETER_REFUSED. A task brought back keeps
+  # the values it was made with and refuses new ones.
+  # A parameter declared with list: true takes 1 to 16 values; any other exactly one. The task sees a list
+  # parameter as one variable whose values are joined by a newline, in their order, and its guide names one
+  # line per value.
   parameters: ?[string]ParameterValue,
   # The task's branch at the forge, named outright: what an online task's push arrives as, and where a
   # guarded task's approval goes by default in a project with a branch block. Omitted, project.yml's
@@ -1089,17 +1205,24 @@ method Start(
   # is refused with exitCode 64 before anything is made. A task brought back keeps the name it was
   # made with: another is refused with exitCode 64.
   result: ?string,
-  # Files the task is given to read, file name to UTF-8 text, such as an issue as its planner holds it
-  # now. Each name as 'result' takes one: a file name, no directory, at most 255 bytes of UTF-8, no
-  # control character, never "." or "..". At most 16 files, each at most 1 MiB of UTF-8, and all of
-  # them together, written as JSON, under the 4 MiB one varlink message may carry. Otherwise refused
-  # with exitCode 64 before anything is made ("--given: <why>"), in dryRun too. The host keeps them
-  # where only its account reads them and mounts them read only at /run/porelo/given/, and the
-  # task's guide names them as the current text, newer than any copy under /workspace/. Porelo never
-  # reads what they hold. A task brought back keeps the files it was made with, and a start that
-  # brings it back with given is refused with exitCode 64; a new task of the name has only its
-  # own. Not offered through a task's MCP start.
+  # Files the task is given to read, file name to UTF-8 text. Each name as 'result' takes one: a file name,
+  # no directory, at most 255 bytes of UTF-8, no control character, never "." or "..". At most 16 files, each
+  # at most 1 MiB of UTF-8, and all of them together, written as JSON, under the 4 MiB one varlink message may
+  # carry less 64 KiB, which is left for the rest of the Start: a caller keeps the prompt, parameters and
+  # credentials within it. Otherwise refused with exitCode 64 before anything is made ("--given: <why>"), in
+  # dryRun too. The host keeps them where only its account reads them and mounts them read only at
+  # /run/porelo/given/, and the task's guide names them as the current text, newer than any copy under
+  # /workspace/. Porelo itself never reads what they hold; screenGiven says whether the message filter does.
+  # A task brought back keeps the files it was made with, and a start that brings it back with given is
+  # refused with exitCode 64; a new task of the name has only its own. Not offered through a task's MCP start.
   given: ?[string]string,
+  # Whether each file of given is screened by the message filter before anything is made. Absent means true.
+  # Screened, a file the filter withholds stops the start with reason "given_withheld" (exitCode 65), and one it
+  # cannot judge, or a filter that cannot be reached, with reason "given_unscreened" (exitCode 69); either reply
+  # carries givenRefused, the file's name, and its line names the file alone, never what it holds. Screened in
+  # dryRun too. false hands every file over unread. Without given it changes nothing and is accepted. Not
+  # offered through a task's MCP start.
+  screenGiven: ?bool,
   # Does everything up to starting the container, then stops and reports. Nothing is created.
   dryRun: ?bool,
   # What to do with a blocked connection: prompt, allow, deny or off. Default: "prompt".
@@ -1118,6 +1241,14 @@ method Start(
   # need not repeat itself, and one that gives neither gets the honest answer for a container
   # nobody is attached to.
   mode: ?Mode,
+  # Starts the task with no agent and no right: no agent is selected, no agent files, provider credential,
+  # provider proxy or phantom token are made, and the task has no MCP endpoint, whatever the project file says.
+  # At another task's waiting push it gets the project's services (egress, repository broker, host services)
+  # and no credential. Recorded on the task (Task.noAgent); no agent can ever be started in it, which is refused
+  # as NoAgent. With it, agent, provider, credentialType, prompt, model, effort, subagents, maxTurns, result,
+  # tokenHours, credentials, waiting for a sign-in, ending the session with its agent, a non-empty rights and a mode other than SHELL are refused
+  # with exitCode 64 before anything is made; rights is then none. Omitted means false. Not offered through a task's MCP start.
+  noAgent: ?bool,
   # What an unattended task is asked to do. Recorded on the task and kept after it finishes.
   #
   # Giving one makes this call RUN the agent, not merely start the container: the call lasts as
@@ -1173,21 +1304,6 @@ method Start(
   certify: ?bool,
   # Streams each step as its own reply, carrying step and no line. Default false: the stream is lines only, as before.
   steps: ?bool,
-  # The issues and the phases of the project's own workflow this task works on, in their order, kept in its record
-  # as given. Each issue, such as a tracker's reference owner/repo#123, is 1 to 200 characters of printable ASCII
-  # without a space, ':' or '`', not led by '-', and named once; each phase is one line of 1 to 64 characters; at
-  # most 16 pairs. The first pair's issue is the one each of the task's commits carries as the trailer
-  # 'Porelo-Issue: <issue>', its gate refusing a push with a commit that does not, and the one its guide names. An
-  # empty list, an issue named twice and a pair either rule refuses are refused with exitCode 64; a value that is
-  # neither a list of (issue, phase) nor one such pair, as an older client sends it, is
-  # org.varlink.service.InvalidParameter. Porelo does not know the phases. A task brought back
-  # keeps the work it was made with. On a host, a start given work first has the host follow central once
-  # ('porelo host follow') and is refused with exitCode 69 before anything is made unless the host's copy of
-  # the repository then holds central's main: a copy behind central that the follow could not move (a change
-  # of its workflows), one that diverged from it, or a standing that cannot be read. Its line names the way
-  # back: 'porelo host pull' and a task that merges central/main, or 'porelo host push' where only the host is
-  # ahead. CanStart does not ask the host to follow and does not answer this.
-  work: ?[](issue: string, phase: string),
   # The rights the run holds, actions and judgments in one list. Absent takes the default set, push and
   # reply, for own work alone; with readOnly, allRepositories or noGate absent is the empty set, and push
   # named there is refused as StartRuleBroken with the rule pushWithoutOwnWork. An empty list is a start
@@ -1203,11 +1319,6 @@ method Start(
   # Absent and empty both mean none. A name that is not a plain task name is refused with
   # org.varlink.service.InvalidParameter.
   readLanded: ?[]string,
-  # The account the run's released items are written as at a pull request: author, the account that
-  # opened it, or review, the forge instance's account. Taken only where the place is a pull request;
-  # at a gate push or without a place it is refused as org.varlink.service.InvalidParameter("writeAs"),
-  # never ignored. Absent at a pull request it is author.
-  writeAs: ?(author, review),
   # Whether the task gets the project's services: its credentials, package repositories, host services
   # and egress, as one switch. Absent is true for own work, read only and no workspace. At another
   # task's work it is always off, and true there is refused as StartRuleBroken with the rule
@@ -1238,6 +1349,71 @@ method Start(
   baseSource: ?string,
   # What the launch returned. 0 is success. Set on the final reply.
   exitCode: ?int,
+  # Why the start ended without a task, or without bringing back the task it named, as one word; set
+  # on the final reply of such a start and absent otherwise. It names the cause; action names what an
+  # interface may offer for it, and the typed errors stay as they are. Each word comes with one exit
+  # code, but "organization_refused", which comes with the organization's own:
+  # "wrong_use" (64): the options, names or values given cannot go together or are not allowed.
+  # "not_set_up" (69): this machine is not set up for tasks yet.
+  # "project_refused" (2): the project file cannot be read, or the project refuses the start.
+  # "central_behind" (69): a new task on a host needs central's newest main, and this copy is behind.
+  # "settings_refused" (64): the repository's own settings or its image cannot be used.
+  # "agent_refused" (2): the agent or provider asked for cannot run this start.
+  # "machine_unsupported" (69): podman, OpenSSH or the commit hooks are below what a task needs.
+  # "tool_settings_refused" (69): the tool repositories cannot be matched to a credential or set up.
+  # "name_taken" (64): another task already holds the container's name.
+  # "leftover_not_deleted" (70): what an earlier start left under the name could not be deleted.
+  # "vault_locked" (69): the vault is shut and the start needs it open.
+  # "vault_needed" (77): the vault is shut and the task's messages or shell are not allowed without it.
+  # "sign_in_needed" (69): the agent's provider needs a sign-in first.
+  # "task_running" (65): the task is running, or its agent's run still goes.
+  # "task_kept_as_made" (64): the task was made another way than this start asks, and stays so.
+  # "task_of_another_project" (64): the task belongs to another project than the one named.
+  # "parts_broken" (64): what the task may do, as it recorded it, breaks a rule of Porelo's own.
+  # "rights_changed" (69): this start's parts or place are not the ones the task recorded.
+  # "last_run_not_kept" (70): what the task's last run left could not be kept.
+  # "last_run_just_ended" (75): the task's last run ended just now and how cannot be read yet.
+  # "run_place_not_reached" (69): the task's workspace could not be moved to where its run begins.
+  # "task_predates_restart" (69): the machine restarted since the task ran, and it cannot come back.
+  # "helpers_not_up" (70): the task's helpers did not all come up.
+  # "credential_refused" (69): a credential the task needs is missing, cannot be lent, or goes nowhere.
+  # "host_never_met" (69): this machine has never met the host the repository is at.
+  # "upstream_unreadable" (69): the repository's upstream cannot be read, and no mirror stands in.
+  # "agent_missing" (69): no agent is installed to attach to or to run the prompt.
+  # "agent_unavailable" (69): the task's agent cannot be chosen, asked or built.
+  # "branch_taken" (64): another task of this machine works on the task's branch.
+  # "earlier_work" (65): earlier work under the task's name waits at its gate.
+  # "secrets_found" (65): what the task would be given holds a secret.
+  # "gate_not_open" (69): the task needs its gate, and the gate did not open.
+  # "conversations_unreachable" (69): the task cannot take part in its project's conversations.
+  # "nothing_to_read" (69): no repository the task was to read could be read.
+  # "host_refused" (65): the Porelo host refused the task.
+  # "host_unreachable" (69): the Porelo host's helper could not be run.
+  # "certification_refused" (65): the task would run without a certificate, and that is not allowed.
+  # "certificates_refused" (70): the certificates the task is handed cannot be read or placed.
+  # "broker_down" (70): the credential broker the task asked for did not come up.
+  # "mcp_missing" (69): the task's MCP endpoint needs something this machine does not have or reach.
+  # "mcp_failed" (70): the task's MCP endpoint did not come up.
+  # "profile_not_kept" (70): the session end chosen for the task cannot be recorded.
+  # "command_failed" (70): a command the start ran failed.
+  # "setup_failed" (70): a file or helper the task needs could not be set up.
+  # "start_failed" (70): the start failed for a reason no other word names.
+  # "no_prompt" (2): the task was started without a prompt, so its agent has nothing to run.
+  # "binary_refused" (70): the agent's binary in the task cannot be trusted or checked.
+  # "run_not_begun" (70): the run could not begin.
+  # "effort_gone" (64): the task was started with an effort its agent no longer takes.
+  # "container_gone" (69): the task's container is gone, so there is nothing to bring back.
+  # "record_unreadable" (69): the task's record or the runtime's listing of it could not be read.
+  # "given_withheld" (65): the message filter withheld a given file; givenRefused names it.
+  # "given_unscreened" (69): a given file could not be screened: the filter could not judge it or could not be
+  # reached; givenRefused names it.
+  # "organization_refused" (64, 65, 66, 69, 70 or 78): the organization's project refused the start;
+  # the output names the organization's word.
+  # A client shows a word it does not know by itself; this list may grow.
+  reason: ?string,
+  # The name of the given file a screened start was refused for, on the final reply of a start whose reason is
+  # given_withheld or given_unscreened; absent otherwise. Never anything the file holds.
+  givenRefused: ?string,
   # Set on the final reply when a start without task took the repository's name followed by a number
   # because the name itself was held: "name my-first is held by the task my-first; this task is my-first-2".
   # The holder is "the task <name>", "a container of that name" or "a start reserving it". Absent when
@@ -1437,9 +1613,12 @@ method Lock(
 )
 
 # A value a task was started with, and where it came from: "command line", "file <path>", "environment",
-# "default", or what a client of Start says, such as "form" - "client" when it says nothing.
+# "default", or what a client of Start says, such as "form" - "client" when it says nothing. values holds exactly
+# one value for a parameter project.yml does not declare a list, and 1 to 16 values, in the order given, each
+# once, for one it declares with list: true. Each value is checked against the declaration on its own and holds
+# no control character, so no newline.
 type ParameterValue (
-  value: string,
+  values: []string,
   origin: string
 )
 
@@ -1536,7 +1715,8 @@ type StartOutcome (
   # allRepositories was asked beside an option that names one repository or its gate: repository,
   # branch or noGate. 'detail' names them, in the words Start refuses with (exitCode 64).
   ALL_REPOSITORIES_REFUSED,
-  # readOnly was asked beside an option it cannot go with: allRepositories, branch or noGate.
+  # readOnly was asked beside an option it cannot go with: allRepositories, branch, from, noGate or
+  # upstream.
   # 'detail' names them, in the words Start refuses with (exitCode 64).
   READ_ONLY_REFUSED,
   # given holds a name that is no file's, more than 16 files, one over 1 MiB, or more than one
@@ -1566,10 +1746,7 @@ type StartOutcome (
   # a project admin or a developer with access to that repository. 'file' and 'commit' name it,
   # 'detail' says it in words; a history rewritten under the change this machine took last is refused
   # the same way, with 'commit' "". Nothing here can allow it: a person signs with their own commit.
-  SETTINGS_UNSIGNED,
-  # The work given, its issue or its phase, is not one Start takes (see Start's work). 'detail' says which,
-  # in the words Start refuses with (exitCode 64). Answered before anything else, as Start refuses it.
-  WORK_REFUSED
+  SETTINGS_UNSIGNED
 )
 
 # One setting a repository's porelo.yml asks for that this machine has not allowed.
@@ -1592,14 +1769,19 @@ type RemovedSetting (
   by: string
 )
 
-# A credential this machine's vault lacks for something beside the agent: what it is for, the vault key,
-# and what to run ON THAT MACHINE to make it. storeCommand reads nothing on standard input.
+# A credential this machine lacks for something beside the agent: what it is for, what is needed, and what to run
+# ON THAT MACHINE to make it. storeCommand reads nothing on standard input.
 type MissingCredential (
   # "builds" for now; show an unknown one as it comes.
   for: string,
-  credential: string,
-  # The forge whose builds the entry reads, by the name the project's builds.forge gives it ("github"
-  # for one); "" for a task whose record was kept before this field.
+  # The id of the credential that answers the need and whose value this machine does not hold, or that the
+  # project file names. Absent when no credential answers the need.
+  credential: ?string,
+  # What is needed: the instance of the adapter that reads the builds, the service "build" and the function
+  # "read-status", the holder (the person), as a credential is found by.
+  need: Need,
+  # The adapter that reads the builds, by the name the project's builds.adapter gives it ("github" for one); ""
+  # for a task whose record was kept before this field.
   forge: string,
   storeCommand: []string,
   # What it takes after storeCommand ran: "ask-again" (CanStart answers anew) or "restart" (a running task
@@ -1635,8 +1817,8 @@ method CanStart(
   # it cannot read, and refuses when it can read none.
   allRepositories: ?bool,
   # Whether the run would read its one repository, as Start takes it. Beside allRepositories, noGate
-  # or branch it is READ_ONLY_REFUSED; otherwise the repository is named as for any start (else
-  # NO_REPOSITORY_CHOSEN), and the rest is answered as for a run on it without a gate.
+  # or branch, from or upstream it is READ_ONLY_REFUSED; otherwise the repository is named as for any
+  # start (else NO_REPOSITORY_CHOSEN), and the rest is answered as for a run on it without a gate.
   readOnly: ?bool,
   # The files Start would be given, as it takes them; checked by the same rule, GIVEN_REFUSED
   # otherwise. Their text is not kept.
@@ -1666,15 +1848,14 @@ method CanStart(
   # The task's branch at the forge, named outright, as Start takes it. Omitted, the one project.yml's
   # branch scheme makes. One its pattern refuses is BRANCH_REFUSED.
   branch: ?string,
-  # The issues and the phases the task would work on, as Start takes them. Work Start would refuse with exitCode 64 is
-  # WORK_REFUSED; a value Start answers InvalidParameter for is InvalidParameter here too.
-  work: ?[](issue: string, phase: string),
+  # The explicit starting branch, as Start takes it; only checked, nothing started.
+  from: ?string,
+  # The upstream override, as Start takes it; only checked, nothing started.
+  upstream: ?string,
   # The run's rights, as Start takes them; refused by the same errors.
   rights: ?[]Right,
   # The tasks whose landed work the run would read, as Start takes them.
   readLanded: ?[]string,
-  # The account the run would write as at a pull request, as Start takes it; refused by the same errors.
-  writeAs: ?(author, review),
   # Whether the run would get the project's services, as Start takes it; refused by the same errors.
   projectServices: ?bool,
   # Where the run would work, as Start takes it; refused by the same errors.
@@ -2122,6 +2303,17 @@ error NoSuchTask(task: string)
 # Result for a task that was started without Start's result: it hands nothing back.
 error NoResultNamed(task: string)
 
+# The task keeps no draft of that number: never shown, pushed out, or gone with the task's records.
+error NoSuchDraft(task: string, number: int)
+
+# Show's file is not a picture Porelo keeps; kind is what its bytes were read as ("svg" for an SVG
+# Porelo refuses to clean, "html", "unknown", ...). Nothing was kept.
+error NotAPicture(kind: string)
+
+# Show's file, or an SVG as cleaned, has more bytes than the project's limits.shown_bytes. Nothing was
+# kept.
+error PictureTooLarge(limit: int)
+
 # The refusals of a task's MCP socket, the per-task socket porelod serves a task's porelo-mcp on
 # when its project's file has an 'mcp' section. Over that socket the caller is the socket's task, never
 # a field of the call; nothing was started or stopped.
@@ -2143,6 +2335,14 @@ error NotItsOwn(task: string, parent: string)
 # prompt, agent, model, minutes, mode, maxTurns, parameters, dryRun and steps; whatever widens what the
 # started task may reach, hold or spend is the project file's or a person's.
 error ParameterNotAllowed(parameter: string)
+# The service named is not one the project lists under mcp.signed, so no task of the project signs for it and no
+# signature for it is judged. 'service' is the name as the call gave it.
+error ServiceNotSigned(service: string)
+# SignFor found no certified key of the task's own: none kept, the vault locked, or a certificate
+# naming another principal. 'reason' says which, never a key.
+error TaskUncertified(reason: string)
+# SignFor's task holds a certificate that is no longer valid; 'ended' is its end, ISO-8601 UTC.
+error CertificateEnded(principal: string, ended: string)
 # A Start named another project than the caller's own, or none. 'own' is the caller's.
 error ProjectNotItsOwn(project: string, own: string)
 # A Start carried no prompt: a task starts another only to run one, unattended.
@@ -2168,6 +2368,23 @@ error NotTheTasksPush(head: string)
 # rejectOverOwnWork, pushWithoutOwnWork, or exceedsParent (a start through a task's endpoint asking more
 # than the starting task holds); 'detail' names the part that breaks it.
 error StartRuleBroken(rule: string, detail: string)
+# VerifySignature judged and refused: nothing was verified. 'detail' is for a person.
+# notARequest: the bytes are no request form. notASignature: no SSH signature. notCertified: not made through a
+# certificate. wrongPrincipal: the certificate names not exactly one task of the project. notValidNow: the certificate
+# has ended or not begun. certifierNotListed: its signer is not listed for the project today. projectNotListed: the
+# organization lists no such project. noPersonListed: it lists no person's key for it. notVerified: ssh-keygen does not
+# verify it.
+error SignatureRefused(
+  reason: (notARequest, notASignature, notCertified, wrongPrincipal, notValidNow, certifierNotListed, projectNotListed,
+    noPersonListed, notVerified),
+  detail: string
+)
+# VerifySignature could not judge, so nothing is known of the signature: never read as a refusal of it, nor as an
+# answer. listingUnreadable: the organization's listing cannot be read. verifierFailed: ssh-keygen did not run or did
+# not answer in time.
+error CheckImpossible(reason: (listingUnreadable, verifierFailed), detail: string)
+# A start or run asked an agent of a task started without one (Start.noAgent); nothing was started.
+error NoAgent(task: string)
 # No method answers a missing right: no caller of this interface can lack one. A task meets it as the rule
 # "RightMissing: <right> (<act>)", <right> a value of Right, in the refusal of what it handed to its mailbox and
 # in its gate's log for a push; a method of its own endpoint that its rights lack answers
@@ -2176,8 +2393,7 @@ error StartRuleBroken(rule: string, detail: string)
 error RightsChanged()
 # A Start or CanStart named a place that could not be read; nothing was made. 'detail' is for a person.
 error PlaceUnreadable(
-  reason: (NoSuchPush, NotInProject, MovedSinceReview, MissingForgeToken, ForgeAdapterMissing, Unreachable, HeadNotFetched,
-    ForgeFileUnreadable),
+  reason: (NoSuchPush, NotInProject, MovedSinceReview, MissingForgeToken, ForgeAdapterMissing, Unreachable, HeadNotFetched),
   detail: string
 )
 
@@ -2264,10 +2480,9 @@ type ToolCall (
   # the vault could not be read. Absent for any other kind.
   command: ?string,
   background: bool,
-  # The issue of the task's work a sub-agent is named by, exactly as the work names it (ISSUE-1, owner/repo#123): for
-  # a sub-agent call its own name, else the sub-agent's it ran under, followed up through nested sub-agents. Absent
-  # outside any sub-agent so named.
-  issue: ?string,
+  # The name a sub-agent was given by its agent: for a sub-agent call its own, else the sub-agent's it ran under,
+  # followed up through nested sub-agents. Absent outside any named sub-agent.
+  subAgent: ?string,
   # For a sub-agent call, the tokens the sub-agent spent as its agent's stream gave them at its first end, each kind
   # absent where it gave none; absent for every other call and where the stream gives none. The task's totals stay
   # the usage record's.
@@ -2290,25 +2505,29 @@ type TaskRecord (
   task: string,
   project: string,
   repository: ?string,
-  # As Start's work gave it, in its order, or absent; always a list, an older record's one pair a list of one.
-  work: ?[](issue: string, phase: string),
+  # The values it was started with, as Task.parameters; absent in older records.
+  parameters: ?[string]ParameterValue,
   agent: ?string,
   # Absent for the agent's default; modelFrom as Task.modelFrom.
   model: ?string,
   modelFrom: string,
   # The reasoning effort, as Task.effort; absent when the start named none.
   effort: ?string,
-  # ISO-8601. endedAt and end are absent while it works.
+  # ISO-8601. endedAt and end are absent while it works. A run whose waiting process is gone, a restarted porelod's
+  # too, gets them within a minute of its end; one a restart of the machine interrupted keeps them absent.
   startedAt: string,
   # ISO-8601 time of the record's last write, preserved by keep and restore; absent in older records.
   updatedAt: ?string,
+  # As Task.callerKey; absent when its start was given none.
+  callerKey: ?string,
   endedAt: ?string,
   # done or failed for a run's exit code, else stopped or removed, whichever came first since its last run.
   end: ?string,
   # The usage record's totals, as Usage answers them: live while the task is there, as kept at its removal after.
   totals: UsageTotals,
   # ASKED when its agent read its runs' tool calls, CANNOT_SAY when it could not (never read as no tool having run),
-  # DID_NOT_ASK when no unattended run was read: an attended session is not measured.
+  # DID_NOT_ASK when no unattended run was read: an attended session is not measured. A run that ended after the
+  # process waiting for it is CANNOT_SAY.
   toolCallsAsked: Asked,
   # Every call of all its runs, in their order; only the first of them when toolCallsNext is present.
   toolCalls: []ToolCall,
@@ -2317,11 +2536,10 @@ type TaskRecord (
   toolCallsNext: ?int,
   # The unattended runs whose calls the record holds; absent in older records.
   runs: ?int,
-  # As Task.workspace, rights, readLanded, writeAs and projectServices, for the record's start.
+  # As Task.workspace, rights, readLanded and projectServices, for the record's start.
   workspace: (own, foreign, readOnly, allRepositories, none),
   rights: []Right,
   readLanded: []string,
-  writeAs: (author, review),
   projectServices: bool,
   # As Task.place, for the record's last run; absent in older records.
   place: ?Place,
@@ -2448,6 +2666,10 @@ type Project (
   # it to say so. TakeProject brings the file, when the person acts on this row; false everywhere
   # else, and once the file is here.
   carried: bool,
+  # The host the organization places it on, as this machine last read the organization; "" where it is placed on
+  # none. Absent where that is not known: no reading kept, one that cannot be read or that waits
+  # and does not name it, or a host that carries it and does not say its own name. Never read as none.
+  host: ?string,
   # The host's published project progress: pending, carried, taking, waiting-for-token, held or refused.
   # cannot-say when the checked publication is unavailable or refused. Absent off a host and
   # for a valid older publication without progress. A state other than carried withholds carrying.
@@ -2898,8 +3120,6 @@ type Proposal (
   unplaced: []ProposalUnplaced,
   # Values found but left out of the draft: unknown, or running into another.
   notPlaced: []ProposedValue,
-  # Each credential an adapter named, by its id, with what stores it on this machine.
-  credentials: []ProposedCredential,
   # Why a value was refused from the draft, one sentence each.
   refused: []string,
   # What an adapter could not look up, where what it read stands; one sentence each.
@@ -2940,16 +3160,6 @@ type ProposalUnplaced (
   line: int,
   note: string,
   adapter: string
-)
-
-# A credential an adapter named. Its value is never asked of an adapter and never answered.
-type ProposedCredential (
-  id: string,
-  # What to run ON THIS MACHINE to store its value, as arguments: its declared record's command,
-  # else the vault's own.
-  storeCommand: []string,
-  # What that command needs on its standard input, in words, or "" when it asks for the value.
-  storeStdin: string
 )
 
 # Records the person's answer to a proposal for a repository of 'default': ASKED, whichever the
@@ -3199,7 +3409,7 @@ type MachineKey (
 )
 
 # Retired: always answers DeployKeyRefused. Git uses the person's own ssh key for an ssh address,
-# or their token stored as git.token.<host> for an https address.
+# or a credential declared for the git instance and person at an HTTPS address.
 # x-mcp: false the project's configuration is the person's
 method DeployKey(
   project: string,
@@ -3760,32 +3970,78 @@ method Credentials() -> (
   # False means locked or undecryptable, and only then is there a passphrase to ask for. A vault
   # that does not exist yet is readable and empty: there is nothing to unlock.
   readable: bool,
-  # What this machine is CONFIGURED to connect with, which is a different list from the one above.
-  # Readable with the vault shut, because it holds no secret - which is what lets an interface say
-  # "a credential for this host is configured, unlock the vault" instead of "nothing is here".
-  connections: []Connection
+  # The credential records: what this machine may use where, for whom, which is a different list
+  # from the one above. Readable with the vault shut, because a record holds no secret - which is
+  # what lets an interface say "a credential for this instance is recorded, unlock the vault"
+  # instead of "nothing is here".
+  records: []CredentialRecord
 )
 
 # ---------------------------------------------------------------------------- connecting out
 
-# One credential this machine may use to reach somewhere, described without its secret.
-#
-# The metadata is NOT secret: what exists, for what, of what kind, under which name. That is why an
-# interface may write these records (CredentialDeclare) while no value ever crosses this socket.
-type Connection (
-  # What the secret is called: a vault entry, a file path, or an environment variable, by source.
-  id: string,
-  # SSH_KEY, TOKEN, BASIC or OAUTH. Said, never inferred: https may be a token OR a username and
-  # password, so the URL cannot decide it.
+# Where a credential is used: one instance of an adapter, and optionally a part of it.
+type CredentialInstance (
+  # The adapter serving the instance, as Adapters names it: "github", "git" for Porelo's own.
+  adapter: string,
+  # Scheme, host and port, ending in "/": "https://github.com/".
+  address: string,
+  # A part below the address, without a leading "/": "acme/" for one organization. Absent for the
+  # whole instance. A record for a part is chosen over one for the whole.
+  path: ?string
+)
+
+# The one service, and optionally the functions of it, a record is narrowed to. Absent on a record
+# that serves every service of its instance.
+type CredentialException (
+  # A service of the instance's adapter: "review", "build", ... or "git", which Porelo's own git adapter
+  # serves at every instance whose adapter's describe names a git address (a push key of
+  # github@https://github.com/ is {service: git, functions: [push]}, kind ssh-key).
+  service: string,
+  # Functions of that service as its describe names them; empty for all of them.
+  functions: []string
+)
+
+# Whose credential it is. A task's credential is never another task's, a project's never a person's.
+type CredentialHolder (
+  # PERSON, TASK, PROJECT, HOST or ORGANIZATION. Read as a string; a new one is never an error.
   kind: string,
-  # The destinations this covers, as a prefix of the normalised URL - "ssh://github.com" or
-  # "https://gitlab.example/acme/". git@host:path normalises to ssh://host/path. The LONGEST match
-  # wins, so one record covers a forge and another covers one group on it.
-  match: string,
-  # Username, for BASIC and for a token that needs one. "" when the caller's default is fine.
-  user: string,
-  # What it may be used for: "git", "registry", ... or "any".
-  purpose: string,
+  # A task's id or a project's name; absent for PERSON, HOST and ORGANIZATION.
+  identity: ?string
+)
+
+# The account on the instance the credential acts as.
+type CredentialAccount (
+  # What the instance answered for the account; absent until it has answered.
+  id: ?string,
+  login: string
+)
+
+# One credential this machine may use, described without its secret.
+#
+# The record is NOT secret: what exists, where, for whom, of what kind, under which id. That is why
+# an interface may write one (CredentialDeclare) while no value ever crosses this socket. These
+# fields are bound to the secret in the vault, by a SHA-256 stored beside it: id, instance,
+# exception, holder, account (id and login), kind, parameters, the names in carried and, for a VAULT
+# record, source. expires, confirmed, protected, present and, outside the vault, location are not
+# bound. A record whose bound fields were changed in credentials.yml after it was stored is refused
+# by name at its next use (FIELDS_CHANGED), and its secret stays in the vault. The secret is not
+# carried to another vault: SealCredential refuses a 'credential/' name.
+type CredentialRecord (
+  # The record's own name, given by the person and unique on this machine: [a-z][a-z0-9-]{0,62}.
+  id: string,
+  instance: CredentialInstance,
+  exception: ?CredentialException,
+  holder: CredentialHolder,
+  # Absent when nobody named the account and the instance was not asked.
+  account: ?CredentialAccount,
+  # As adapters spell it in a describe's credentialKinds: token, ssh-key, basic, header, ... Compared
+  # with a service's credentialKinds as a plain string; a new one is never an error.
+  kind: string,
+  # The kind's values that are not secret, by name: a basic credential's 'user', a header
+  # credential's 'header' (the header's name); a kind that has none sends an empty map.
+  parameters: [string]string,
+  # The names of the values carried beside the secret, which the vault holds; never the values.
+  carried: []string,
   # VAULT, FILE, ENVIRONMENT or AGENT.
   #
   # FILE and ENVIRONMENT point at something this machine did not create and does not protect - a
@@ -3793,83 +4049,102 @@ type Connection (
   # wants, and is a state to SHOW rather than a fault. AGENT reads nothing at all: the command
   # inherits the account's own ssh-agent.
   source: string,
+  # Where the value is outside the vault: the path for FILE, the variable's name for ENVIRONMENT,
+  # the SHA256: fingerprint for AGENT (absent for every agent key). Absent for VAULT.
+  location: ?string,
   # Whether the secret is somewhere this machine encrypts and can shut. False for FILE,
   # ENVIRONMENT and AGENT. Show it; do not refuse it.
   protected: bool,
   # Whether the secret is actually there right now: an entry in the vault, a readable file, a set
   # variable. False with a shut vault only tells you the vault is shut - read 'readable' too.
   present: bool,
-  # When an OAUTH token stops working, RFC 3339, or "". A machine that knows this refuses first
+  # When the secret stops working, RFC 3339, or absent. A machine that knows this refuses first
   # and says what to run, instead of letting the destination answer 401.
-  expires: string
+  expires: ?string,
+  # Whether the instance confirmed the account when the credential was stored. False where the
+  # adapter does not serve the question; shown, never refused.
+  confirmed: bool
+)
+
+# What something needs a credential for. Exactly one of instance and address is given.
+type Need (
+  instance: ?CredentialInstance,
+  # A repository's address. Mapped to its instance as a project file without git or reviews is: the
+  # installed adapter whose git addresses cover it (INSTANCE_UNKNOWN when none does,
+  # INSTANCE_AMBIGUOUS when two do).
+  address: ?string,
+  # The service the credential is used with: "git", "review", "build", ...
+  service: string,
+  # The function of that service, when only one is needed.
+  function: ?string,
+  holder: CredentialHolder,
+  # The account's login, when it must be that one.
+  account: ?string,
+  # The kind, when it must be that one.
+  kind: ?string
 )
 
 # Records a credential this machine may use. NO SECRET CROSSES THIS SOCKET.
 #
-# What this writes is the readable half - kind, destination, username, where the value lives. The
-# value itself is typed on the machine, and 'storeCommand' says exactly what to type. For source
-# FILE, ENVIRONMENT or AGENT there is nothing to type: the value is already somewhere, and this
-# records where.
+# What this writes is the readable half. A value already somewhere - an agent key, a file, a
+# variable, a vault entry already present - is recorded here, and the account is asked of the
+# instance where its adapter serves the question. A value still to be stored records NOTHING: the
+# answer is MISSING_VALUE with 'storeCommand', 'porelo credentials declare ...' reading the secret on
+# its standard input, which asks the account first and writes record and secret in one vault
+# update, so a refused account leaves nothing behind.
 # x-mcp: false changes where a credential is sent
 method CredentialDeclare(
-  # What the secret is called. For VAULT the entry name; for FILE the path; for ENVIRONMENT the
-  # variable. For AGENT, one SHA256 fingerprint or public key line; omitted means all agent keys.
-  #
-  # Omitted for VAULT too, which means "you name it": the name becomes the one this machine
-  # already looks in for that destination - git.ssh.<host> or git.token.<host> - so a credential
-  # declared without a name and one stored without a declaration are the same entry. A destination
-  # that names no host is refused rather than recorded namelessly.
-  id: ?string,
+  # The record's id. The same id again replaces its record.
+  id: string,
+  instance: CredentialInstance,
+  exception: ?CredentialException,
+  holder: CredentialHolder,
+  # The account's login the credential must act as. Absent: whatever the instance answers.
+  account: ?string,
   kind: string,
-  match: string,
-  user: ?string,
-  purpose: ?string,
+  parameters: ?[string]string,
   # VAULT (the default), FILE, ENVIRONMENT or AGENT.
   source: ?string,
+  # For FILE the path, for ENVIRONMENT the variable, for AGENT one SHA256 fingerprint or public key
+  # line (absent: every agent key). Absent for VAULT.
+  location: ?string,
   # A file ON THAT MACHINE the value is in. Only with source VAULT, and only a convenience: the
-  # answer's storeCommand then reads that file instead of asking for the value to be piped or
-  # typed, so "use the key that is already here" is one command a client runs unchanged. Nothing
-  # is read here - the command does it, when somebody runs it.
+  # answer's storeCommand then reads that file instead of asking for the value to be piped, so "use
+  # the key that is already here" is one command a client runs unchanged. Nothing is read here.
   fromFile: ?string,
-  # Says what declaring this would do, and writes NOTHING. Every refusal a real declaration gives:
-  # a kind that cannot open that destination, a public key, a value that is not there, a shut
-  # vault. For an ssh key it also asks the forge who that key logs in as - see 'identity' - which
-  # catches a key belonging to another account or another repository at the moment somebody
-  # chooses it, rather than at the first fetch.
+  # Says what declaring this would do, and writes NOTHING. Every refusal a real declaration gives.
+  # For an ssh key it also asks the forge who that key logs in as - see 'identity'.
   dryRun: ?bool
 ) -> (
-  # The record as it was written.
-  connection: Connection,
+  # The record as it was or would be written.
+  record: CredentialRecord,
   # What to run ON THAT MACHINE to store the value, as ARGUMENTS rather than a string: a client
   # runs it over ssh and should never have to split a command line it did not write. Empty when
-  # there is nothing to store - FILE, ENVIRONMENT and AGENT already have their value somewhere.
+  # there is nothing to store.
   storeCommand: []string,
-  # What that command needs on its standard input, in words, or "" when it prompts for the value
-  # itself. An ssh KEY is a file and cannot be typed at a prompt, so this says "the private key
-  # file" and the client arranges for it; a token is asked for, without echo, and this is "".
+  # What that command needs on its standard input, in words: the secret alone, or "the private key
+  # file" for an ssh key, which cannot be typed.
   storeStdin: string,
-  # Whether this replaced a record that was already there for the same destination and purpose.
-  # Declaring twice is not an error - a wizard run again must land in the same place - so this is
-  # how an interface says "updated" rather than "added".
+  # Whether this replaced the record of the same id. Declaring twice is not an error - a wizard
+  # run again must land in the same place - so this is how an interface says "updated".
   replaced: bool,
-  # Whether anything was written. False for a dry run.
+  # Whether anything was written. False for a dry run and for MISSING_VALUE.
   recorded: bool,
-  # READY or the reason it would not work, for a dry run. "" for a real declaration, which either
-  # succeeds or fails with an error.
+  # READY, MISSING_VALUE, ACCOUNT_DIFFERS ('identity' names the account the instance answered),
+  # COLLIDES (another record answers the same need: 'collidesWith'), ADAPTER_UNKNOWN,
+  # SERVICE_UNKNOWN, FUNCTION_UNKNOWN, INSTANCE_UNKNOWN (the adapter serves no instance at that
+  # address), KIND_REFUSED (the service does not take that kind), ID_INVALID, NO_VAULT,
+  # VAULT_LOCKED, EXPIRED or KEY_REFUSED. Read as a string.
   #
-  # READY, MISSING_VALUE, NO_VAULT, VAULT_LOCKED, NO_CREDENTIAL, EXPIRED or KEY_REFUSED.
   # NO_VAULT is not MISSING_VALUE: there is nowhere to put anything yet, so 'porelo vault init'
-  # comes first and a wizard that sent somebody to 'vault put' would fail at its last step.
-  # KEY_REFUSED means the host turned this key away - the record would be perfect and the first
-  # fetch would fail.
+  # comes first. KEY_REFUSED means the host turned this key, or the instance this token, away.
   outcome: string,
-  # What the forge said when asked who this key logs in as, for a dry run of an SSH_KEY - either
-  # "Hi fuinorg/utils4j!" or what it refused with - and "" when nothing could be asked. A key that
-  # reaches a different account, or a single other repository, or nothing at all, looks perfectly
-  # good until the first fetch, and only the machine can ask. When it was refused, 'outcome' is
-  # KEY_REFUSED: silence about that would read exactly like "nothing to report".
+  # The id of the record this one collides with, for COLLIDES.
+  collidesWith: ?string,
+  # Who the instance says the credential acts as - "Hi fuinorg/utils4j!" for an ssh key, a login
+  # for a token - or what it refused with; "" when nothing could be asked.
   identity: string,
-  # One sentence for a person, for a dry run. "" otherwise.
+  # One sentence for a person.
   detail: string
 )
 
@@ -3877,8 +4152,8 @@ method CredentialDeclare(
 # vault entry is removed with CredentialRemove, or 'porelo vault remove' at the machine.
 # x-mcp: false the vault is the person's own
 method CredentialForget(
-  # The record's 'match', exactly as Connection gives it.
-  match: string
+  # The record's id, as CredentialRecord gives it.
+  id: string
 ) -> (
   # Whether a record was there to forget.
   forgotten: bool,
@@ -3890,7 +4165,8 @@ method CredentialForget(
 # Removes a vault entry and its value - what 'porelo vault remove' does at the machine, from the same
 # code - with the client secret a sign-in left beside it.
 #
-# Only an entry Credentials lists. One whose grant or client registration has to be ended at its
+# Only an entry Credentials lists, or the secret 'credential/<id>' of a credential record that no
+# longer exists: while the record exists it is refused as RECORDED. One whose grant or client registration has to be ended at its
 # service first is refused as GRANTED: that is 'porelo vault remove' at the machine, which can ask.
 # x-mcp: false removes what cannot be had back
 method CredentialRemove(
@@ -3917,7 +4193,8 @@ method CredentialReplace(
 # A vault entry was not removed or replaced, and nothing changed. Never carries any part of a value.
 #
 # reason is NO_VAULT, VAULT_LOCKED (the vault is shut: nothing held opens it, and the daemon has no
-# terminal to ask at), NO_SUCH_CREDENTIAL, RESERVED (a task's, a grant's or a transport's own entry,
+# terminal to ask at), NO_SUCH_CREDENTIAL, RECORDED (a credential record still binds the secret
+# 'credential/<id>': CredentialForget it first), RESERVED (a task's, a grant's or a transport's own entry,
 # or a host's identity, which Credentials never lists), GRANTED, BORROWED (a running task holds it until it stops; tasks names
 # them), NO_VALUE or VALUE_UNREADABLE (a private key this machine cannot sign with).
 error CredentialRefused(reason: string, name: string, tasks: []string)
@@ -3961,26 +4238,29 @@ method SshKeys() -> (
   keys: []SshKey
 )
 
-# Which credential a destination would use, and whether it would work - before anything is tried.
+# Which credential a need would use, and whether it would work - before anything is tried.
 #
 # The call a dialog makes before offering 'Approve', without touching the network.
 # x-mcp: false the vault is the person's own
 method CredentialCheck(
-  # Where something would connect, such as a project repository's URL.
-  url: string,
-  # What for. Default: "git".
-  purpose: ?string
+  need: Need
 ) -> (
-  # READY, NO_CREDENTIAL, VAULT_LOCKED, MISSING_VALUE, EXPIRED or NOT_NEEDED.
+  # READY, NO_CREDENTIAL, COLLIDES (two records answer the need equally: 'collidesWith'),
+  # VAULT_LOCKED, MISSING_VALUE, EXPIRED, FIELDS_CHANGED (the record was changed after its secret
+  # was stored), CREDENTIAL_ENDED (a token a sign-in granted ended and cannot be renewed: sign in
+  # again), CREDENTIAL_UNAVAILABLE (a renewal could not be made now: try again), NOT_NEEDED, INSTANCE_UNKNOWN or INSTANCE_AMBIGUOUS ('detail' names both). Read as a
+  # string.
   #
   # NOT_NEEDED is a local path: nothing authenticates, and offering to store something would waste
-  # somebody's afternoon. MISSING_VALUE means a record exists and its value does not - the file is
-  # gone, the variable is unset, the vault entry was never stored.
+  # somebody's afternoon. MISSING_VALUE means a record exists and its value does not.
   outcome: string,
-  # The record that would be used, or an empty one.
-  connection: Connection,
-  # What to run on that machine to fix it, as arguments. Empty when nothing would help - a local
-  # path, or a value this machine does not keep.
+  # The record that would be used.
+  record: ?CredentialRecord,
+  # The instance the need maps to, also for NO_CREDENTIAL; absent for INSTANCE_UNKNOWN,
+  # INSTANCE_AMBIGUOUS and NOT_NEEDED.
+  instance: ?CredentialInstance,
+  collidesWith: []string,
+  # What to run on that machine to fix it, as arguments. Empty when nothing would help.
   storeCommand: []string,
   # What that command needs on its standard input, or "". See CredentialDeclare.
   storeStdin: string,
@@ -4451,7 +4731,8 @@ error HostIdentityExists(host: string)
 error HostIdentityNotReadOnAHost()
 # The person's gathered release of approved host main, using the same flow as porelo host push.
 # Omitted or empty repositories select all from the person's checked push configuration, in order.
-# Reads <forge>.central from this account's vault; refreshes <forge>.person through the existing
+# Finds the person's token for pushing at the central by need (git: push, holder person) in this
+# account's vault; refreshes the person's credential at the host's forge through the existing
 # checked sudo -n host issuer. Never prompts, reads a passphrase, opens askpass or adds a privilege.
 # With more, progress contains only repository and stage: reading, pushing, pushed, up-to-date.
 # Without more, only the final result is sent. The final reply lists confirmed pushed and unchanged
@@ -4476,13 +4757,15 @@ method PushToCentral(project: string, repositories: ?[]string) -> (
 # or empty for the enrolled device flow. A host command's <host> is filled in by the person's client.
 error CentralVaultShut(unlock: string, unlockCommand: []string)
 
-# No usable central credential exists at this exact vault key; no process ran.
-error MissingCentralToken(credential: string, storeCommand: []string)
+# No usable central credential answers the need of the push (the person's token for pushing at the central's
+# instance); no process ran. credential is the id of the credential that was found and whose value is missing,
+# absent when none answers the need.
+error MissingCentralToken(need: Need, storeCommand: []string, credential: ?string)
 
 # Central refused authentication; forge and status carry checked HTTP evidence when available.
 # Every selected receive endpoint is checked before any push, including public repositories.
 # storeCommand is empty: this refusal never asks for a replacement token. No Git prompt text.
-error CentralTokenRefused(credential: string, storeCommand: []string, repository: string, pushed: []string, upToDate: []string, forge: ?string, status: ?int)
+error CentralTokenRefused(need: Need, credential: ?string, storeCommand: []string, repository: string, pushed: []string, upToDate: []string, forge: ?string, status: ?int)
 
 # Every selected repository was confirmed unchanged, rather than newly pushed.
 error NothingToPush(pushed: []string, upToDate: []string)
@@ -4528,29 +4811,30 @@ type HostPullRequest (
 type HostPullRequestRefusal (
   # The repository key in project.yml.
   repository: string,
-  # forge-access (403 or 404: its copy is not made yet or the person is not admitted), forge (any
-  # other status), or not-carried (an earlier row of a repository the host no longer carries).
+  # forge-access (the forge says its copy is not there for the person: not made yet or the person is not
+  # admitted), forge (the forge or its adapter did not answer), forge-answer (the answer cannot be taken, or a
+  # review is found in neither ended list), or not-carried (an earlier row of a repository the host no longer
+  # carries).
   reason: string,
-  # The forge's HTTP status; absent when the forge was not asked.
+  # The forge's HTTP status; always absent, since the forge is asked through its adapter, which gives none.
   status: ?int,
-  # The path asked, as /api/v1/repos/<copy>/pulls or /pulls/<n>: never the host's address or query.
+  # The path asked; always absent for the same reason.
   path: ?string,
-  # Porelo's words with the status, the path and what to do; never the forge's words or the token.
+  # Porelo's words with what to do; never the forge's words, an address or the token.
   message: string
 )
 
 # Reads open reviews the daemon account's person token can see in this project's carried repositories.
-# Uses <name>.person from the vault, with name and git_port from the checked root-owned forge settings.
+# Uses the person's credential at the host's forge (need review: read), whose instance comes from
+# git_port in the checked root-owned forge settings.
 # Takes an unplaced carried project once before reading, checking its signed project file as a start does.
 # Missing mirror heads are fetched from their loopback copies into the reader's own state store.
 # The person token reaches git only in its environment; redirects stay off and the gate mirror is never written.
-# Every page of every carried repository is read, as far as the forge says the list goes: a page shorter
-# than asked is no end; a Link header without a rel="next" page, or failing that X-Total-Count, is. A forge
-# that says neither is read to its first empty page. One HTTP answer may hold 32 MiB.
+# Every page of every carried repository is read, each asked with the cursor the one before gave, until a page
+# gives none; a list past 100 pages is refused. The forge is asked through its adapter on the loopback.
 # A bound is a refusal, never a truncated successful list.
-# HTTP has no proxy or redirects, connects within 10 seconds and answers within 20 seconds.
 # Each git maker query has a 10-second deadline and a 64 KiB output limit.
-# A review fetch is shallow, with 20 seconds per git command and a 32 MiB pack/file limit.
+# A review fetch is shallow, with 20 seconds per git command.
 # refused, present only when a repository was refused, names each; the other repositories still answer.
 # A reply fits one message: when the rows do not, pullRequests and ended hold their first rows, paged says how
 # many there are, and PullRequestsPage gives the rest of this same reading. Absent when every row is here.
@@ -4611,9 +4895,10 @@ error PullRequestsReadingGone(project: string, reading: string)
 # x-mcp: false spends the person's forge identity on reviews awaiting human judgement
 method WatchPullRequests(project: string) -> (pullRequests: []HostPullRequest, ended: []HostPullRequest, refused: ?[]HostPullRequestRefusal, paged: ?PullRequestsPaged)
 
-# No usable person token exists under the exact entry written by the command on this host.
+# No usable person token answers the need (the person's token at the host forge's instance); credential is the
+# id of the one found whose value is missing, absent when none answers. The command on this host makes it.
 # storeCommand carries --if-forge, so it does nothing on a host without a forge.
-error MissingHostForgeToken(credential: string, storeCommand: []string)
+error MissingHostForgeToken(need: Need, credential: ?string, storeCommand: []string)
 
 # Safe diagnostic with no forge or process output. Taking may refuse with its project reason.
 # Read reasons: settings, vault-unreadable, not-carried,
@@ -4901,9 +5186,10 @@ method Approve(
 )
 
 # Pending work as a git bundle, for a person who merges it on their own computer - signed with their own key -
-# and pushes it: what is on the pending ref and not on 'branch' in the mirror (the whole history when the mirror
-# has no such branch). Fetch it with 'git fetch <file> refs/porelo/incoming/<name>'. Refused as BundleTooLarge
-# above the limit, rather than sent: a reply is one message.
+# and pushes it: what is on the pending ref and on no branch in the mirror (the whole history when the mirror
+# has no branch; the commit alone when a branch already holds it). Fetch it with
+# 'git fetch <file> refs/porelo/incoming/<name>'. Refused as BundleTooLarge above the limit, rather than sent: a
+# reply is one message.
 # x-mcp: false the gate's work is the person's to move
 method PendingBundle(
   project: string,
@@ -4911,8 +5197,7 @@ method PendingBundle(
   # Which repository of the project. Default: the project's own.
   repository: ?string,
   name: string,
-  # The branch it is to be merged onto. Default: the task's own branch, as Approve chooses it; with a branch
-  # block, a named one must match its branch.pattern (BranchRefused otherwise).
+  # No longer used: the bundle leaves out what any branch in the mirror holds, whatever branch it is merged onto.
   branch: ?string
 ) -> (
   # The bundle, base64.
@@ -4977,7 +5262,7 @@ error CommitNotNamed(name: string, waiting: string)
 # branch block, not recorded; without one, not recorded and the pending push's name is no task's.
 error BranchRequired(name: string)
 
-# Approve or PendingBundle named a branch the project's branch.pattern does not accept, so the forge's
+# Approve named a branch the project's branch.pattern does not accept, so the forge's
 # rules would not cover it: nothing was pushed. Name one the pattern accepts, or none for the task's own.
 error BranchRefused(branch: string, pattern: string)
 
@@ -5133,7 +5418,7 @@ method ReviewOpen(
   # complete is false for a missing time.
   decisionSince: ?string,
   # Open threads whose last item is not the asking task's: at a gate push not written by that task, on a
-  # pull request not by the account its start recorded. Resolved threads and held items are none.
+  # pull request not by the forge instance's account. Resolved threads and held items are none.
   points: []OpenPoint,
   # Findings no one answered, counted apart from points.
   findings: int,
@@ -5157,7 +5442,8 @@ type OpenPoint (
   path: ?string,
   # The thread's first line on that file; absent with path.
   line: ?int,
-  # Who wrote the thread's last item: "owner account", "task <id>", or the forge's login.
+  # Who wrote the thread's last item: "owner account", "task <id>", or the forge's login; a task's
+  # item no certified key signed reads "task <id>, unsigned".
   lastBy: string,
   # When the thread's last item was written. An item written before items carried a time reads as
   # the time its push started waiting.
@@ -5259,37 +5545,54 @@ error AlreadyDecided(id: string)
 # A later run of its task began at its place, so it can no longer be decided.
 error Lapsed(id: string)
 
-# A forge instance this machine knows. comments is EXTENDED (every comment through the message filter's
-# inbound check before a run sees it) or TRUSTED (format and size checks alone).
-type ForgeInstance (
-  # Its host, such as "github.com".
-  host: string,
-  # The forge adapter that reads it, such as "github".
-  adapter: string,
-  # EXTENDED or TRUSTED; absent when unreadable is set.
-  comments: ?string,
-  # Why this instance's entry could not be read; absent when it was.
-  unreadable: ?string
+# One service an adapter describes: the varlink interface it serves is org.fuin.porelo.<contract><version>.
+type AdapterService (
+  # Lower case: "review", "build", "git".
+  name: string,
+  # The contract's name: "Review", "Build", "Git".
+  contract: string,
+  version: int,
+  # The functions it serves, as the contract names them: review's read, open, comment, thread-open,
+  # thread-resolve, approve, merge, account; build's read-status, read-log; git's fetch, push.
+  functions: []string,
+  # The credential kinds it takes, lower case: token, ssh-key, basic, header, ...
+  credentialKinds: []string
 )
 
-# The forge instances this machine knows, in the order they were added, and the names of the forge adapters
-# installed. Never offered through MCP.
-# x-mcp: false how a forge's comments reach a run is the person's choice
-method Forges() -> (forges: []ForgeInstance, adapters: []string)
+# One instance of an adapter's service that a readable project file names.
+type AdapterInstance (
+  # The service, as AdapterService names it.
+  service: string,
+  # Scheme, host and port, ending in "/".
+  address: string,
+  # The projects whose files name it, by name.
+  projects: []string,
+  # How this project instance reads review comments; absent for another service.
+  comments: ?(EXTENDED, TRUSTED),
+  # Only where the review service serves sign-in: READY or NO_CLIENT_ID. Absent otherwise.
+  signIn: ?string
+)
 
-# Adds a forge instance, or changes the adapter or comment reading of one. comments absent means EXTENDED,
-# also for a host that was TRUSTED, so a call that leaves it out only makes the reading stricter. adapter is
-# one of Forges' adapters, whose names are the forge kinds they serve. A host that is not a DNS name is
-# org.varlink.service.InvalidParameter. The reply is empty. Never offered through MCP: how a forge's words
-# reach a run is the owner account's choice.
-# x-mcp: false how a forge's comments reach a run is the person's choice
-method ForgeSet(host: string, adapter: string, comments: ?(EXTENDED, TRUSTED)) -> ()
+# One adapter as it describes itself, or why it was refused.
+type AdapterInfo (
+  adapter: string,
+  # True only for Porelo's own adapter "git", which has no executable.
+  builtIn: bool,
+  # Empty for a refused adapter.
+  services: []AdapterService,
+  # The address forms under which its instances host git, each ending in "/"; "https://<host>/"
+  # stands for an instance's own host.
+  gitAddresses: []string,
+  instances: []AdapterInstance,
+  # The refusal's words, naming the adapter, where its describe was refused; absent otherwise.
+  refused: ?string
+)
 
-# No forge adapter of that name is installed; nothing was changed.
-error AdapterNotInstalled(adapter: string)
-
-# The machine's forge file could not be read or written; reason is for a person. Nothing was changed.
-error ForgeFileUnreadable(reason: string)
+# Every adapter on this machine with its describe, Porelo's built-in git first, and the instances the
+# readable project files name per service, so an interface can offer them when a credential is stored.
+# Reads no vault and asks no forge: a describe is the adapter's own answer.
+# x-mcp: false which credentials reach which forge is the person's choice
+method Adapters() -> (adapters: []AdapterInfo)
 
 # Comment, Reply, Comments, ResolveThread or ReviewSummary named no push that waits, or one whose task
 # container is not recorded; nothing was kept.
@@ -5377,6 +5680,27 @@ method Arrivals(project: string, repository: string) -> (
   # Empty on cannot-say. An empty file is unavailable, never a successful empty history.
   entries: []object
 )
+# Whether a git commit carries a valid SSH signature by a signer its caller allows, for the window to judge a
+# commit before it pushes it. commit is the raw commit object, as `git cat-file commit` prints it, base64 (base64url
+# taken too), at most 1 MiB decoded; its gpgsig header holds the signature, and the signature is checked over the
+# object without that header, in SSH namespace "git", the only one a commit is signed in. allowedSigners are the
+# lines of an allowed-signers file (`<principal> ssh-ed25519 <key>` and the forms ssh-keygen reads), at most 1000.
+# The daemon reads no repository and no file of the person's: what it judges is what the caller sent. A commit
+# that is no base64 or too large, or allowed signers beyond the bound, answer InvalidParameter. A verifier that does
+# not run or answer in time is CheckImpossible(verifierFailed): nothing is known then, never a refusal. A window whose
+# daemon answers org.varlink.service.MethodNotFound refuses the push rather than push unchecked.
+# x-mcp: false the person's window judges a commit's signature before its push, never an agent's tool
+method VerifyCommitSignature(commit: string, allowedSigners: []string) -> (
+  # The signing key's fingerprint, "SHA256:" and unpadded base64, as ssh-keygen prints it.
+  fingerprint: string,
+  # The principal of the allowed-signers line whose key signed it.
+  principal: string
+)
+# VerifyCommitSignature judged and refused the commit. 'detail' is for a person, one sentence.
+# unsigned: the commit has no gpgsig header. notASignature: its gpgsig holds no SSH signature (an OpenPGP or X.509
+# one included). badSignature: the signature does not verify over the commit. signerNotAllowed: it verifies, but its
+# key is on no allowed-signers line.
+error CommitSignatureRefused(reason: (unsigned, notASignature, badSignature, signerNotAllowed), detail: string)
 
 # An agent binary installed on this machine.
 type Agent (
@@ -5392,6 +5716,8 @@ type Agent (
   version: string,
   # Where the binary was found.
   from: string,
+  # The services its describe names, each with its contract, version and functions.
+  services: []AdapterServiceDescribed,
   # What the agent finds of itself on this machine, asked each time Agents is called, and presence
   # only: SIGNED_IN, NOT_SIGNED_IN or CANNOT_SAY, which an agent built before it can be asked
   # answers and is never not signed in.
@@ -5648,16 +5974,32 @@ method Ecosystems(
   placing: ?[]EcosystemPlacing
 )
 
+# One service of an installed program, as its describe names it.
+type AdapterServiceDescribed (
+  # The service's name: agent, build-tool or transport.
+  name: string,
+  # The contract it follows.
+  contract: string,
+  # The contract's version.
+  version: int,
+  # The functions it serves, in the contract's spelling.
+  functions: []string,
+  # The kinds of credential it takes.
+  credentialKinds: []string
+)
+
 # An installed ecosystem adapter, as its executable describes itself.
 type Ecosystem (
   # Its executable's file name, which is the ecosystem it serves.
   name: string,
   # Where it is installed.
   executable: string,
-  # Its own release, as it says it. Absent when it is refused or says none.
-  version: ?string,
-  # The version of org.fuin.porelo.Ecosystem1 it speaks. Absent when it is refused.
-  protocolVersion: ?int,
+  # What it calls itself in its describe, which names the ecosystem it serves. Absent when it is refused.
+  adapter: ?string,
+  # The services its describe names, each with its contract, version and functions. Absent when it is refused.
+  services: ?[]AdapterServiceDescribed,
+  # Where it hosts git, when it does. Absent otherwise.
+  git: ?object,
   # Why it cannot be used, in words. Absent when it can.
   refusal: ?string
 )
@@ -5679,7 +6021,7 @@ type EcosystemPlacing (
   note: string
 )
 
-# One value an adapter recognized, as org.fuin.porelo.Ecosystem1's Finding has it.
+# One value an adapter recognized, as org.fuin.porelo.Ecosystem4's Finding has it.
 type EcosystemFinding (
   # TOOLS or RULES.
   part: string,
@@ -5867,7 +6209,7 @@ method Talk() -> (
 #
 # Found exactly as ReadHeld and Release find a message, so the list, the reading and the decision
 # cannot disagree. Without what the messages say: reading one is a person's deliberate act, through
-# ReadHeld. held and refused-by-filter wait for a decision; refused-by-person and unchecked are
+# ReadHeld. held, refused-by-filter and refused-by-porelo wait for a decision; refused-by-person and unchecked are
 # listed because they are still there, and neither can be sent.
 # x-mcp: true
 method Held(
@@ -5878,7 +6220,7 @@ method Held(
 type HeldMessage (
   # Container name of the task whose mailbox holds it.
   task: string,
-  # held, refused-by-filter, refused-by-person or unchecked.
+  # held, refused-by-filter, refused-by-porelo, refused-by-person or unchecked.
   standing: string,
   # The file, as ReadHeld and Release take it.
   message: string,
@@ -5959,8 +6301,8 @@ method ReadHeld(
 ) -> (
   # FOUND, NO_SUCH_MESSAGE or AMBIGUOUS.
   outcome: string,
-  # held, refused-by-filter, refused-by-person or unchecked, or "". What Release can do with it follows
-  # from this: held and refused-by-filter can be sent, the other two never.
+  # held, refused-by-filter, refused-by-porelo, refused-by-person or unchecked, or "". What Release can do with it follows
+  # from this: held, refused-by-filter and refused-by-porelo can be sent, the other two never.
   standing: string,
   # The file, or "".
   message: string,

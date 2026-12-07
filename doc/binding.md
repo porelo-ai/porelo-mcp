@@ -260,25 +260,27 @@ window does, and for a task signed by the task's own key, which only `porelod` h
 
 ## The planner on a task's socket
 
-- **The switch.** `serve` offers the planner's tools beside the daemon's only when the task's daemon socket describes
-  `org.fuin.porelo.Tasks1.SignForPlanner`. `porelod` carries that method, marked `x-mcp: false`, on a task's own socket
-  only when the task's signed project file says `mcp.planner: true`; it is never on the person's own socket, and it is
-  never a tool: one the daemon marks for agents all the same is named on standard error and not offered. No argument
-  of `serve` turns it on.
+- **The switch.** `serve` looks for the planner beside the daemon's tools only when the task's daemon socket describes
+  `org.fuin.porelo.Tasks1.SignFor`. `porelod` carries that method, marked `x-mcp: false`, on a task's own socket only
+  while the task's signed project file names a service under `mcp.signed`; it is never on the person's own socket, and
+  it is never a tool: one the daemon marks for agents all the same is named on standard error and not offered. No
+  argument of `serve` turns it on. porelod announces no list of the services: a project whose `mcp.signed` lacks
+  `planner` gets the refusal `ServiceNotSigned` at the first signature, shown by the status tool.
 - **The signature.** For each request, `GET /openapi` included, `porelo-mcp` builds the bytes of form
-  `porelo-planner-task-request-1`: the label, a zero byte, then each field as its length in four bytes big endian and
-  its bytes: the method, the raw request target, `Host`, `Content-Type` (empty when absent), the SHA-256 of the body,
-  the time in UTC seconds in decimal and the 16-byte nonce. These are form 1's fields under their own label, so no
-  signature of one form passes as the other.
+  `porelo-service-planner-task-request-1`: the label, a zero byte, then each field as its length in four bytes big
+  endian and its bytes: the method, the raw request target, `Host`, `Content-Type` (empty when absent), the SHA-256 of
+  the body, the time in UTC seconds in decimal and the 16-byte nonce. These are form 1's fields under their own label,
+  so no signature of one form passes as the other.
   - An eighth field names the planner run: the SHA-256 of `porelo-planner-run-1`, a zero byte and the UTF-8 bytes of
     the token in `planner.json`. It is never sent. A signature made for one run fails at the next, whose token
     differs, even on the same port within the time window; that planner answers `401`, and the file is read again.
-  - It calls `SignForPlanner(bytes: string) -> (signature: string, principal: string)` with the standard base64 of
-    those bytes (at most 4 KiB). `porelod` refuses bytes without the label, signs in the namespace `porelo-planner`
-    with the task's key and certificate, and answers the armored SSHSIG, which carries the certificate, and the
-    principal `task:<project>:<task>`.
-  - The request carries `Porelo-Task-Signature: porelo-planner-task-request-1;t=<time>;n=<nonce>;s=<SSHSIG>`, nonce
-    and SSHSIG blob in base64url without padding, and no `Porelo-Signature`. The listener's proof and the answer's
+  - It calls `SignFor(service: string, bytes: string) -> (signature: string, principal: string)` with the service
+    `planner` and the standard base64 of those bytes (at most 4 KiB). `porelod` refuses a service the project does not
+    list, and bytes without the label `porelo-service-planner-task-request-1`; it signs in the namespace
+    `porelo-service-planner` with the task's key and certificate, and answers the armored SSHSIG, which carries the
+    certificate, and the principal `task:<project>:<task>`.
+  - The request carries `Porelo-Task-Signature: porelo-service-planner-task-request-1;t=<time>;n=<nonce>;s=<SSHSIG>`,
+    nonce and SSHSIG blob in base64url without padding, and no `Porelo-Signature`. The listener's proof and the answer's
     `Porelo-Answer` are still checked with the token of `planner.json`.
   - A principal outside Porelo's project and task name forms, or of a task whose container is not `--task`, is refused
     and nothing is sent. Those forms hold no `_`, so each container names one principal alone.
@@ -302,11 +304,11 @@ window does, and for a task signed by the task's own key, which only `porelod` h
   - Its call reads the planner again; once it can be offered, the call answers `offered: true`, the next
     `tools/list` holds the planner's tools, and `plannerStatus` is gone. A look that comes while another reads the
     description is told `READING`.
-  - A task socket without `SignForPlanner` never shows it. A daemon method named `plannerStatus` stops `serve`; a
+  - A task socket without `SignFor` never shows it. A daemon method named `plannerStatus` stops `serve`; a
     planner operation of that name refuses the planner's description, as `DESCRIPTION_REFUSED`.
-- **Refusals.** A refusal of `SignForPlanner`, such as `TaskUncertified` or `CertificateEnded`, is a JSON-RPC error
-  (`-32603`) naming `NOT_SIGNED` and the refusal; nothing is sent to the planner. A planner's refusal, such as `403
-  PersonOnly`, is a tool error as in [The person's planner's operations](#the-persons-planners-operations).
+- **Refusals.** A refusal of `SignFor`, such as `ServiceNotSigned`, `TaskUncertified` or `CertificateEnded`, is a
+  JSON-RPC error (`-32603`) naming `NOT_SIGNED` and the refusal; nothing is sent to the planner. A planner's refusal,
+  such as `403 PersonOnly`, is a tool error as in [The person's planner's operations](#the-persons-planners-operations).
 - **The tool list may change** on a task's socket: its `ttlMs` is 0.
 
 ## Checking it

@@ -8,6 +8,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import org.fuin.porelo.wire.varlink.VarlinkException;
 import org.fuin.porelo.wire.varlink.VarlinkServer;
 
 /**
@@ -16,8 +17,20 @@ import org.fuin.porelo.wire.varlink.VarlinkServer;
  */
 final class TaskKeys {
 
-    /** The namespace a task's planner signature is made in. */
-    static final String NAMESPACE = "porelo-planner";
+    /** The one service the stand-in's project lists under {@code mcp.signed}. */
+    static final String SERVICE = "planner";
+
+    /**
+     * The namespace porelod signs a task's request to the service in, built from the service's name
+     * as porelod builds it, never taken from the planner's client.
+     */
+    static final String NAMESPACE = "porelo-service-" + SERVICE;
+
+    /** The label porelod requires the signed bytes to begin with, followed by a zero byte. */
+    static final String LABEL = "porelo-service-" + SERVICE + "-task-request-1";
+
+    /** The most bytes porelod signs, decoded. */
+    static final int MOST_BYTES = 4096;
 
     private final Path directory;
 
@@ -70,16 +83,28 @@ final class TaskKeys {
         return Files.readString(directory.resolve("message.sig"));
     }
 
-    /** {@code SignForPlanner} as the daemon serves it, signing with this key. */
-    VarlinkServer.Method signForPlanner() {
-        return signForPlanner(() -> principal);
+    /** {@code SignFor} as the daemon serves it for a project listing the planner alone. */
+    VarlinkServer.Method signFor() {
+        return signFor(() -> principal);
     }
 
-    /** {@code SignForPlanner} signing with this key, answering the principal given at each call. */
-    VarlinkServer.Method signForPlanner(java.util.function.Supplier<String> principal) {
+    /**
+     * {@code SignFor} signing with this key for a project listing the planner alone, answering the
+     * principal given at each call.
+     */
+    VarlinkServer.Method signFor(java.util.function.Supplier<String> principal) {
         return (parameters, replies) -> {
+            if (!SERVICE.equals(parameters.get("service"))) {
+                throw new VarlinkException(
+                        "org.fuin.porelo.Tasks1.ServiceNotSigned",
+                        Map.of("service", String.valueOf(parameters.get("service"))));
+            }
             final byte[] bytes =
                     java.util.Base64.getDecoder().decode((String) parameters.get("bytes"));
+            if (!labelled(bytes)) {
+                throw new VarlinkException(
+                        "org.varlink.service.InvalidParameter", Map.of("parameter", "bytes"));
+            }
             try {
                 replies.last(Map.of("signature", sign(bytes), "principal", principal.get()));
             } catch (IOException ex) {
@@ -89,6 +114,14 @@ final class TaskKeys {
                 throw new IllegalStateException(ex);
             }
         };
+    }
+
+    /** Whether bytes are what porelod signs: the label and a zero byte first, within its bound. */
+    private static boolean labelled(byte[] bytes) {
+        final byte[] label = (LABEL + "\0").getBytes(StandardCharsets.US_ASCII);
+        return bytes.length <= MOST_BYTES
+                && bytes.length >= label.length
+                && java.util.Arrays.equals(bytes, 0, label.length, label, 0, label.length);
     }
 
     /**
