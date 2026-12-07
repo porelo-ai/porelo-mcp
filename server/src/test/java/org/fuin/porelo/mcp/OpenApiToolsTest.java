@@ -31,7 +31,7 @@ class OpenApiToolsTest {
                 }
             }
         }
-        assertThat(allowed).as("the real description's allowed reference set").hasSize(32);
+        assertThat(allowed).as("the real description's allowed reference set").hasSize(33);
         OpenApiTools.Description described = OpenApiTools.of(Json.write(fixture));
         McpSession session = new McpSession(described.tools(), (method, args) -> Map.of(), "0");
         Map<String, Object> reply =
@@ -51,7 +51,7 @@ class OpenApiToolsTest {
         assertThat(tools.stream().map(value -> object(value).get("name")))
                 .as("tools/list follows x-mcp without a handwritten operation list")
                 .containsExactlyElementsOf(allowed)
-                .doesNotContain("proveToken", "putProject", "deleteProject");
+                .doesNotContain("getRun", "putProject", "deleteProject");
         assertThat(described.tools())
                 .as("each call uses the operationId")
                 .allSatisfy(
@@ -69,7 +69,7 @@ class OpenApiToolsTest {
         assertThat(OpenApiTools.of(Json.write(fixture)).tools())
                 .as("a future marked operation")
                 .extracting(Tool::name)
-                .hasSize(33)
+                .hasSize(34)
                 .contains("future");
     }
 
@@ -83,9 +83,9 @@ class OpenApiToolsTest {
         OpenApiTools.Description fixed = OpenApiTools.of(Json.write(fixture)).fixing("project");
 
         assertThat(fixed.tools())
-                .as("the fixture's 32 operations, each under /projects/{project}, not /future")
+                .as("the fixture's 33 operations, each under /projects/{project}, not /future")
                 .extracting(Tool::name)
-                .hasSize(32)
+                .hasSize(33)
                 .doesNotContain("future");
         assertThat(fixed.tools())
                 .as("no input names the project")

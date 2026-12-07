@@ -147,8 +147,8 @@ client may use either.
 - `porelo-mcp tasks [--daemon-socket <path>] [--limits <line>]` serves a person's own MCP client on the host over
   standard input and output, on the person's own daemon socket, by default `$XDG_RUNTIME_DIR/porelo/porelod.sock`.
 - `porelo-mcp planner [--limits <line>]` serves a person's own MCP client over standard input and output with the
-  person's running planner's operations (see [The person's planner's operations](#the-persons-planners-operations)),
-  signed as the window signs.
+  operations of the planner of the person's account on this machine (see
+  [The person's planner's operations](#the-persons-planners-operations)), on the planner's own socket.
 - It offers the methods the daemon marks for agents (see [Tools](#tools)), and never one of porelo's hand-kept
   never-set - such as stopping every task, clearing the vault, or panic - whatever its marker says.
 - The never-set comes from the daemon at run time, by `org.fuin.porelo.Tasks1.McpMethods() -> (never: []string)`, each
@@ -193,33 +193,27 @@ client may use either.
 
 ## The person's planner
 
-`porelo-mcp` calls the person's running planner by the planner's own contract (its `planner.yaml`): over stdio as the
-window does, and for a task signed by the task's own key, which only `porelod` holds (see
-[The planner on a task's socket](#the-planner-on-a-tasks-socket)).
+`porelo-mcp` calls the planner of the account it runs under, on the machine it runs on, by the planner's own contract
+(its `planner.yaml`), through the planner's client `porelo-planner-client`, which holds the sockets' checks, HTTP over
+them and the task form below. It reads no file of the planner's and holds no token.
 
-- **The address.** It reads, through the planner's client `porelo-planner-client`, which also builds and checks every
-  signed form below, `porelo-planner/planner.json` in the account's runtime directory (`XDG_RUNTIME_DIR`, or
-  `/run/user/<uid>` when unset) under the window's checks:
-  - every directory above the runtime directory is root's or this account's and, when others may write it, sticky;
-  - the runtime directory, `porelo-planner` and `planner.json` are this account's, no symbolic link, and closed to
-    group and others;
-  - the file is at most 4096 bytes of JSON with a `port` of 1 to 65535 and a `token`.
+- **The sockets.** `porelo-planner/planner.sock` and `porelo-planner/tasks.sock` in the account's runtime directory
+  (`XDG_RUNTIME_DIR` when set and not empty, else `/run/user/<uid>`), found anew for every call:
+  - every directory above is closed to other accounts and no symbolic link;
+  - `porelo-planner` is this account's, mode `0700`; each socket is this account's, mode `0600`, no symbolic link;
+  - a path longer than a socket's 107 bytes is refused.
 
-  It never takes the planner's lock: a file a dead planner left is found out by its proof. A missing file means no
-  planner runs; anything else is refused by name.
-- **The token** is held in memory for one call, read anew from the file each time, and never sent, logged or written.
-- **The proof.** Before every request it asks `POST /proof` with 32 random bytes and sends nothing more unless the
-  answer is the one HMAC of the token over the port and those bytes: a planner that ended leaves its port to whoever
-  binds it next. A refused proof or nobody listening reads the file once more, then fails.
-- **Each request** goes to `127.0.0.1` on HTTP/1.1, through no proxy and following no redirect, signed in
-  `Porelo-Signature` (form `porelo-planner-request-1`), or for a task in `Porelo-Task-Signature`; an answer is taken only when its `Porelo-Answer` holds and it is
-  at most 16 MiB. A `401` reads the file once more and sends the request again only to a planner started anew under
-  another port or token. The time limits:
+  No socket means no planner runs (`NOT_RUNNING`); anything else is refused by name (`SOCKET_REFUSED`).
+- **Which socket.** Over stdio, `porelo-mcp planner` calls `planner.sock`, whose mode and folder are the access: no
+  token, no signature, no proof. For a task, `serve` calls `tasks.sock` alone, every request signed by the task's key
+  (see [The planner on a task's socket](#the-planner-on-a-tasks-socket)). Neither ever opens the other's socket.
+- **Each request** is HTTP/1.1 on one connection of its own, `Host: localhost`, `Connection: close`, following no
+  redirect; an answer is read framed by `Content-Length`, in chunks or to the connection's end, at most 16 MiB. The time
+  limits:
 
   | Request | Limit, times `services` |
   |---|---|
-  | the proof | 60 seconds |
-  | a read (`GET`) | 30 seconds |
+  | a read (`GET`), the run's `GET /run` among them | 30 seconds |
   | a write (`POST`, `PUT`, `DELETE`) | 10 minutes |
 
 ## The person's planner's operations
@@ -237,26 +231,24 @@ window does, and for a task signed by the task's own key, which only `porelod` h
 - A description is refused whole when a schema's own `$defs` holds the name a reached component takes, or when an
   `x-mcp: false <reason>` carries a reason that is empty, not its stripped form or longer than 200 characters.
 - A call fills the path, each argument percent-encoded as one segment (an empty one, `.` and `..` are refused), adds the
-  query in the declared order and sends `body` as JSON, signed as above. An argument that cannot be sent, or one the
-  description requires and the call leaves out (a path parameter, a query parameter marked required, a required
-  `body`), is refused as `InvalidArgument` naming it, before anything is sent.
+  query in the declared order and sends `body` as JSON on the planner's socket as above. An argument that cannot be
+  sent, or one the description requires and the call leaves out (a path parameter, a query parameter marked required,
+  a required `body`), is refused as `InvalidArgument` naming it, before anything is sent.
 - A 2xx answer's body is the result, an object as it came, any other JSON value or text under `result`.
 - Any other status is a tool error named by the problem body's `title` (or `HttpStatus<code>`), with
   `{"status": <code>, "body": <the body>}` as it came. A `Retry-After` header of plain seconds up to 3600, such as the
-  planner's while the board loads, is added as `"retryAfter": <seconds>`; any other value is left out, since the
-  planner's proof does not cover its headers. The planner's `VerifierBusy` to a task's call carries no proof
-  at all: a `503` without any `Porelo-Answer` header and with a `Retry-After` of plain seconds (at most 3600) is a
-  JSON-RPC error whose message names `BUSY` and the seconds to wait. Nothing of its body is believed, and the
-  planner's tools stay offered. Any other answer without a proof that holds, a `503` with a wrong one among them, is
-  `ANSWER_FORGED`. No other header is passed on. The planner's 503 `VaultLocked` while
+  planner's while the board loads or its `503 VerifierBusy` to a task's call, is added as `"retryAfter": <seconds>`;
+  any other value is left out. No other header is passed on, and the planner's tools stay offered. The planner's 503
+  `VaultLocked` while
   the Porelo-Vault is locked also names its wait in the body as `parameters.retryAfter` (seconds).
-- A planner that is not running, or that cannot be proved or believed, is named on standard error at start with its
-  reason (`NOT_RUNNING`, `ADDRESS_REFUSED`, `PROOF_REFUSED`, ...), and the client is offered no tools; a call that finds
-  it gone later is a JSON-RPC error (`-32603`) naming the reason.
+- A planner that is not running, or whose socket is refused, is named on standard error at start with its reason
+  (`NOT_RUNNING`, `SOCKET_REFUSED`, ...), and the client is offered no tools; a call that finds it gone later is a
+  JSON-RPC error (`-32603`) naming the reason.
 - A request that may have reached the planner but got no answer within its limit, lost its connection before one, or
-  was answered with more than 16 MiB, fails as `NO_ANSWER`: the planner may still carry it out, so the caller reads
-  what it holds before sending the request again. `UNREACHABLE` means no connection was made.
-  porelo-mcp never sends a request again itself, except after a `401` to a planner started anew.
+  was answered with more than 16 MiB or in no form HTTP allows, fails as `NO_ANSWER`: the planner may still carry it
+  out, so the caller reads what it holds before sending the request again. `NOT_RUNNING` means not one byte was sent.
+  A `401` on `planner.sock` is `NOT_ACCEPTED` at once. porelo-mcp never sends a request again itself, except a task's
+  after a `401` to a planner started anew.
 
 ## The planner on a task's socket
 
@@ -271,19 +263,20 @@ window does, and for a task signed by the task's own key, which only `porelod` h
 - **The signature.** For each request, `GET /openapi` included, `porelo-mcp` builds the bytes of form
   `porelo-service-planner-task-request-1`: the label, a zero byte, then each field as its length in four bytes big
   endian and its bytes: the method, the raw request target, `Host`, `Content-Type` (empty when absent), the SHA-256 of
-  the body, the time in UTC seconds in decimal and the 16-byte nonce. These are form 1's fields under their own label,
-  so no signature of one form passes as the other.
-  - An eighth field names the planner run: the SHA-256 of `porelo-planner-run-1`, a zero byte and the UTF-8 bytes of
-    the token in `planner.json`. It is never sent. A signature made for one run fails at the next, whose token
-    differs, even on the same port within the time window; that planner answers `401`, and the file is read again.
+  the body, the time in UTC seconds in decimal and the 16-byte nonce; `Host` is `localhost`.
+  - An eighth field binds the planner's run: the SHA-256 of the 32 bytes `GET /run` answers on `tasks.sock`, read for
+    each call, unsigned and not secret, new at each start of the planner. A signature made for one run fails at the
+    next; that planner answers `401`, the sockets are found and checked anew, the run is read once more, and the
+    request is signed and sent again once, only
+    when the run changed, else it is `NOT_ACCEPTED`. A run that cannot be read is `NOT_RUNNING` or `NO_ANSWER` with
+    the call itself not sent.
   - It calls `SignFor(service: string, bytes: string) -> (signature: string, principal: string)` with the service
     `planner` and the standard base64 of those bytes (at most 4 KiB). `porelod` refuses a service the project does not
     list, and bytes without the label `porelo-service-planner-task-request-1`; it signs in the namespace
     `porelo-service-planner` with the task's key and certificate, and answers the armored SSHSIG, which carries the
     certificate, and the principal `task:<project>:<task>`.
   - The request carries `Porelo-Task-Signature: porelo-service-planner-task-request-1;t=<time>;n=<nonce>;s=<SSHSIG>`,
-    nonce and SSHSIG blob in base64url without padding, and no `Porelo-Signature`. The listener's proof and the answer's
-    `Porelo-Answer` are still checked with the token of `planner.json`.
+    nonce and SSHSIG blob in base64url without padding.
   - A principal outside Porelo's project and task name forms, or of a task whose container is not `--task`, is refused
     and nothing is sent. Those forms hold no `_`, so each container names one principal alone.
 - **The project.** Only the planner's operations marked `x-mcp: true` that take a `project` path parameter are tools.
@@ -322,5 +315,5 @@ window does, and for a task signed by the task's own key, which only `porelod` h
   `org.fuin.porelo.Tasks1`. It exits 3, naming what it tried, when it did not, or when `XDG_RUNTIME_DIR` is unset or
   empty and no socket was given. It exits 2 for a wrong argument, and 64 for a refused limits line.
 - `tasks`, `planner` and `--check` take `--limits` as `serve` does, so a client that passes the line on to what it starts is never
-  refused for it; `tasks` and `--check` have no time limit of their own, and `planner` holds each proof and request to
-  the planner within its limit times `services`.
+  refused for it; `tasks` and `--check` have no time limit of their own, and `planner` holds each request to the
+  planner within its limit times `services`.

@@ -299,20 +299,16 @@ final class TaskTools implements Toolbox {
     private static String words(Planner.Reason reason) {
         return switch (reason) {
             case NOT_RUNNING -> "no planner runs for this account on this machine";
-            case ADDRESS_REFUSED ->
-                    "the planner's address file could have been placed by another account, so it"
-                            + " is not used";
-            case PROOF_REFUSED ->
-                    "the listener on the planner's port did not prove it is the planner";
+            case SOCKET_REFUSED ->
+                    "the planner's socket could have been placed by another account, or its path is"
+                            + " too long for a socket, so it is not used";
             case NOT_ACCEPTED -> "the planner refused the task's signed requests";
-            case ANSWER_FORGED ->
-                    "an answer on the planner's port carried no valid proof of the planner";
-            case UNREACHABLE -> "the planner could not be reached";
             case READING -> "the planner's description is being read right now; ask again";
-            case NO_ANSWER -> "the planner did not answer in time";
+            case NO_ANSWER ->
+                    "the planner gave no answer that can be read in time; it may still carry out"
+                            + " the call";
             case NO_DESCRIPTION -> "the planner did not answer its description";
             case NOT_SIGNED -> "porelod did not sign the task's request for the planner";
-            case BUSY -> "the planner is busy; its tools come back when it can take the call";
         };
     }
 

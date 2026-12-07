@@ -3,9 +3,9 @@ package org.fuin.porelo.mcp;
 import org.jspecify.annotations.Nullable;
 
 /**
- * The person's running planner, as far as the tools reach it: its description and one signed REST
- * call. Proving the listener, signing the request and checking the answer's signature happen behind
- * it; what comes out is the planner's own answer.
+ * The planner of this account on this machine, as far as the tools reach it: its description and
+ * one REST call over its socket. Finding the socket and, for a task, signing the request happen
+ * behind it; what comes out is the planner's own answer.
  */
 public interface Planner {
 
@@ -13,8 +13,8 @@ public interface Planner {
      * The planner's OpenAPI description, as {@code GET /openapi} answers it.
      *
      * @return The answer's body, a JSON text.
-     * @throws Unavailable When the planner cannot be reached, proved or believed, or answers the
-     *     description with a status other than 200.
+     * @throws Unavailable When the planner cannot be reached or answers the description with a
+     *     status other than 200.
      */
     String openApi();
 
@@ -22,8 +22,8 @@ public interface Planner {
      * Sends one request and returns the planner's answer, whatever its status.
      *
      * @param request The request.
-     * @return The planner's answer, its signature checked.
-     * @throws Unavailable When the planner cannot be reached, proved or believed.
+     * @return The planner's answer.
+     * @throws Unavailable When the planner cannot be reached or gives no answer.
      */
     Answer call(Request request);
 
@@ -48,40 +48,32 @@ public interface Planner {
      */
     record Answer(int status, String contentType, String body, @Nullable Integer retryAfter) {}
 
-    /** Why a call reached no answer of the planner's that can be believed. */
+    /** Why a call reached no answer of the planner's. */
     enum Reason {
-        /** No address file, or no planner listening where it names. */
+        /** No socket, or no planner taking calls on it: nothing was sent. */
         NOT_RUNNING,
-        /** The address file, or a directory above it, could have been placed by another account. */
-        ADDRESS_REFUSED,
-        /** The listener did not prove that it holds the token. */
-        PROOF_REFUSED,
-        /** The planner answered 401 even after the address file was read again. */
+        /**
+         * The socket, or a directory above it, could have been placed by another account, or its
+         * path is too long for a socket.
+         */
+        SOCKET_REFUSED,
+        /** The planner answered 401, for a task even after its run was read again. */
         NOT_ACCEPTED,
-        /** An answer's {@code Porelo-Answer} did not hold. */
-        ANSWER_FORGED,
-        /** No connection was made: the request was not sent. */
-        UNREACHABLE,
         /** Another look is reading the planner's description right now. */
         READING,
         /**
          * The request may have reached the planner, but no answer came within its limit, the
-         * connection broke before one, or the answer was larger than a planner sends: the planner
-         * may still carry it out.
+         * connection broke before one, or the answer was larger or other than a planner sends: the
+         * planner may still carry it out.
          */
         NO_ANSWER,
         /** The planner answered its description with a status other than 200. */
         NO_DESCRIPTION,
         /** The daemon did not sign a task's request, or its signature or principal is refused. */
-        NOT_SIGNED,
-        /**
-         * The planner answered 503 without its proof and with a Retry-After, as it does to a task's
-         * call while it verifies as many as it may: the call may be sent again after the wait.
-         */
-        BUSY
+        NOT_SIGNED
     }
 
-    /** A call that reached no answer of the planner's that can be believed. */
+    /** A call that reached no answer of the planner's. */
     final class Unavailable extends RuntimeException {
 
         private static final long serialVersionUID = 1L;
@@ -89,45 +81,16 @@ public interface Planner {
         /** Why. */
         private final Reason reason;
 
-        /** The seconds to wait before asking again, or {@code null} when none was given. */
-        private final @Nullable Integer retryAfter;
-
         /**
          * Says why.
          *
          * @param reason Why, in one word.
-         * @param message Why, in words a person reads, never holding the token.
+         * @param message Why, in words a person reads, never holding a secret.
          * @param cause What failed underneath, or {@code null}.
          */
         public Unavailable(Reason reason, String message, @Nullable Throwable cause) {
-            this(reason, message, cause, null);
-        }
-
-        /**
-         * Says why, with the seconds to wait before asking again.
-         *
-         * @param reason Why, in one word.
-         * @param message Why, in words a person reads, never holding the token.
-         * @param cause What failed underneath, or {@code null}.
-         * @param retryAfter The seconds to wait, or {@code null}.
-         */
-        public Unavailable(
-                Reason reason,
-                String message,
-                @Nullable Throwable cause,
-                @Nullable Integer retryAfter) {
             super(message, cause);
             this.reason = reason;
-            this.retryAfter = retryAfter;
-        }
-
-        /**
-         * The seconds to wait before asking again.
-         *
-         * @return The seconds, or {@code null} when none was given.
-         */
-        public @Nullable Integer retryAfter() {
-            return retryAfter;
         }
 
         /**

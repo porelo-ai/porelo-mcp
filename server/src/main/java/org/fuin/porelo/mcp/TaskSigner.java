@@ -4,7 +4,6 @@ import java.util.Base64;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import org.fuin.porelo.planner.client.PlannerAddress;
 import org.fuin.porelo.planner.client.PlannerSignature;
 import org.fuin.porelo.wire.Json;
 import org.fuin.porelo.wire.varlink.VarlinkException;
@@ -12,10 +11,11 @@ import org.jspecify.annotations.Nullable;
 
 /**
  * Signs a task's planner requests by its own key, which only the daemon holds: each request's bytes
- * go to {@code SignFor} for the service {@value #SERVICE} on the task's daemon socket, and its
- * armored SSHSIG comes back in {@code Porelo-Task-Signature}. The principal the daemon answers
- * names the task's project, which fills every tool's {@code project}; it must name the task whose
- * container {@code --task} gives, so it never changes.
+ * go to {@code SignFor} for the service {@value #SERVICE} on the task's daemon socket, bound to the
+ * planner's run by their eighth field, and its armored SSHSIG comes back in {@code
+ * Porelo-Task-Signature}. The principal the daemon answers names the task's project, which fills
+ * every tool's {@code project}; it must name the task whose container {@code --task} gives, so it
+ * never changes.
  */
 final class TaskSigner implements PlannerClient.Signer {
 
@@ -59,8 +59,8 @@ final class TaskSigner implements PlannerClient.Signer {
     }
 
     @Override
-    public Map<String, String> sign(PlannerAddress address, PlannerSignature.Request request) {
-        final byte[] bytes = PlannerSignature.taskRequestBytes(request, address.token());
+    public Map<String, String> sign(PlannerSignature.Request request, byte[] run) {
+        final byte[] bytes = PlannerSignature.taskRequestBytes(request, run);
         final Map<String, Object> reply;
         try {
             reply =

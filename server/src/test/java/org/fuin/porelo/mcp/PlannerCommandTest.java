@@ -23,18 +23,18 @@ import org.junit.jupiter.api.io.TempDir;
  */
 class PlannerCommandTest {
 
-    static final String TOKEN = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8";
-
     @TempDir Path parent;
 
     // Harm: an agent offered an operation the planner keeps for the person, or a refusal lost.
     @Test
     void theToolsAreTheOperationsMarkedForAgentsAndACallIsThePlannersAnswer() throws Exception {
         final String description = description();
-        try (StandInPlanner planner = new StandInPlanner(TOKEN)) {
+        try (StandInPlanner planner = new StandInPlanner(parent)) {
             planner.openApi = description;
-            final Path runtime = runtime(parent, planner.port());
+            final Path runtime = planner.runtime();
             planner.body = "{\"id\":\"p#1\",\"state\":\"Backlog\"}";
+            // Framed in chunks, as the planner's server frames an answer where it chooses.
+            planner.chunked = true;
 
             final Ran read =
                     run(
@@ -65,13 +65,16 @@ class PlannerCommandTest {
             assertThat(StdioCommandTest.toolNames(read.answers.get(0)))
                     .as("the operations marked true: %s", read.err)
                     .containsExactlyInAnyOrderElementsOf(meant(description))
-                    .doesNotContain("saveMoves", "getDescription", "proveToken");
+                    .doesNotContain("saveMoves", "getDescription", "getRun");
             assertThat(result(read.answers.get(1)).get("structuredContent"))
                     .as("the planner's answer")
                     .isEqualTo(Map.of("id", "p#1", "state", "Backlog"));
             assertThat(planner.seen)
+                    .as("every request on the person's socket, none on the tasks'")
+                    .allMatch(line -> line.startsWith("planner "));
+            assertThat(planner.seen)
                     .as("the call went to the issue's path, its segment encoded")
-                    .anyMatch(line -> line.startsWith("GET /projects/p/issues/p%231 "));
+                    .anyMatch(line -> line.startsWith("planner GET /projects/p/issues/p%231 "));
             assertThat(result(refused.answers.get(0)).get("isError"))
                     .as("a refusal is a tool error")
                     .isEqualTo(true);
@@ -91,7 +94,7 @@ class PlannerCommandTest {
         final String problem = PlannerDaemonTest.answer("vault-locked.json");
         final Object body =
                 Json.parseDecimals(PlannerDaemonTest.answer("set-story-text.request.json"));
-        try (StandInPlanner planner = new StandInPlanner(TOKEN)) {
+        try (StandInPlanner planner = new StandInPlanner(parent)) {
             planner.openApi = description();
             planner.status = 503;
             planner.retryAfter = "30";
@@ -99,7 +102,7 @@ class PlannerCommandTest {
 
             final Ran ran =
                     run(
-                            runtime(parent, planner.port()),
+                            planner.runtime(),
                             request(
                                     1,
                                     "tools/call",
@@ -125,16 +128,18 @@ class PlannerCommandTest {
             assertThat(planner.seen)
                     .as("the refused call was the write itself")
                     .anyMatch(
-                            line -> line.startsWith("PUT /projects/sample/stories/story-a/text "));
+                            line ->
+                                    line.startsWith(
+                                            "planner PUT /projects/sample/stories/story-a/text "));
         }
     }
 
     // Harm: the planner's own answer reshaped by rules meant for the daemon's run results.
     @Test
     void aPlannerAnswerNamedResultIsShownWholeAsItCame() throws Exception {
-        try (StandInPlanner planner = new StandInPlanner(TOKEN)) {
+        try (StandInPlanner planner = new StandInPlanner(parent)) {
             planner.openApi = description();
-            final Path runtime = runtime(parent, planner.port());
+            final Path runtime = planner.runtime();
             planner.body = "{\"result\":\"x\",\"resultKind\":\"LAST_LINES\"}";
 
             final Ran ran =
@@ -164,10 +169,9 @@ class PlannerCommandTest {
     // Harm: a description that is no JSON ends the person's session instead of offering none.
     @Test
     void aDescriptionThatIsNoJsonOffersNoToolsAndSaysSo() throws Exception {
-        try (StandInPlanner planner = new StandInPlanner(TOKEN)) {
+        try (StandInPlanner planner = new StandInPlanner(parent)) {
             planner.openApi = "{\"openapi\":";
-            final Ran ran =
-                    run(runtime(parent, planner.port()), request(1, "tools/list", Map.of()));
+            final Ran ran = run(planner.runtime(), request(1, "tools/list", Map.of()));
 
             assertThat(StdioCommandTest.toolNames(ran.answers.get(0))).as("no tools").isEmpty();
             assertThat(ran.err).as("says why").contains("no tools offered").contains("not JSON");
@@ -200,7 +204,7 @@ class PlannerCommandTest {
                 }
             }
         }
-        assertThat(meant).as("the fixture marks operations for agents").hasSize(32);
+        assertThat(meant).as("the fixture marks operations for agents").hasSize(33);
         return meant;
     }
 
@@ -211,18 +215,6 @@ class PlannerCommandTest {
             }
             return new String(in.readAllBytes(), StandardCharsets.UTF_8);
         }
-    }
-
-    /**
-     * A runtime directory whose address file names a planner on a port, as the planner writes it.
-     */
-    static Path runtime(Path parent, int port) throws IOException {
-        final Path runtime = owned(Files.createDirectory(parent.resolve("run")));
-        final Path directory = owned(Files.createDirectory(runtime.resolve("porelo-planner")));
-        final Path file = Files.createFile(directory.resolve("planner.json"));
-        Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rw-------"));
-        Files.writeString(file, "{\"port\":" + port + ",\"token\":\"" + TOKEN + "\"}");
-        return runtime;
     }
 
     static Path owned(Path directory) throws IOException {

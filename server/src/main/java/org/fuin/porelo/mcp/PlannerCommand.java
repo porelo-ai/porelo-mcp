@@ -15,9 +15,9 @@ final class PlannerCommand {
 
     /**
      * Serves a person's own MCP client over standard input and output with the operations the
-     * person's running planner marks for agents, each call sent as the planner's signed REST
-     * request. A planner that is not running, or whose description does not parse, is named on
-     * standard error, and the client is offered no tools.
+     * planner of the person's account on this machine marks for agents, each call sent as the
+     * planner's REST request on its own socket. A planner that is not running, or whose description
+     * does not parse, is named on standard error, and the client is offered no tools.
      */
     static int run(
             Main.Arguments arguments,

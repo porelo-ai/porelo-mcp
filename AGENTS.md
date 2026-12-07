@@ -84,9 +84,9 @@ an RPM package of its own.
   Over stdio it offers only the methods the daemon marks for agents, and refuses the daemon's never-set once more
   itself, so a fault on one side alone opens nothing.
 - **It never parses the `porelo` command line's output and never reads Porelo's files**; it speaks only Varlink to the
-  daemon. The one file it reads is the person's planner's address file, to call the planner, and it reads it through
-  the planner's own client `porelo-planner-client`, which holds the planner's signed forms as well
-  ([doc/binding.md](doc/binding.md#the-persons-planner)).
+  daemon. It reaches the planner of the account on the machine it runs on over the planner's own sockets, through the
+  planner's own client `porelo-planner-client`, which holds the sockets' checks and the planner's task form
+  ([doc/binding.md](doc/binding.md#the-persons-planner)); it reads no file of the planner's and holds no token.
 - **It never holds a task's key.** A task's planner request is signed by `porelod`'s `SignFor`, for the service
   `planner`, on the task's own daemon socket, whose presence alone looks for the planner's tools there; the project in
   each call is the principal's, never the agent's.
@@ -94,7 +94,7 @@ an RPM package of its own.
   contract, raised with porelo.
 - **It never listens on TCP.** For a task it serves MCP over HTTP on a Unix socket of mode `0600`, with a bearer token
   and the peer's credentials checked; for a person's own client it speaks stdio: `porelo-mcp tasks` with the daemon's
-  tools, `porelo-mcp planner` with the running planner's operations marked for agents, signed as the window. How
+  tools, `porelo-mcp planner` with the running planner's operations marked for agents, on the planner's own socket. How
   `porelod` starts and binds it is [doc/binding.md](doc/binding.md), the contract with porelo.
 - **Under `GPL-3.0-or-later`, and nothing goes to Maven Central.** Nothing builds against an artifact here.
 

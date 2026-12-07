@@ -8,8 +8,10 @@ window runs the planner.
 - **Safe edits**: write issue texts, fields, blockers, and state moves with version checks so concurrent changes are
   not overwritten.
 - **Workflow rules**: inspect workflow states, list story rule breaches, and preview or save warning corrections.
-- **On your computer only**: `porelo-mcp planner` talks directly to your running planner over local HTTP and is never
-  offered inside a Porelo task.
+- **On your computer only**: `porelo-mcp planner` talks to the planner of your account on the machine it runs on, over
+  the planner's own socket, which only your account can open. It is never offered inside a Porelo task: an agent in a
+  task reaches the planner through its own task socket, when its signed project file lists `planner` under `signed`
+  and its key is certified.
 
 ## How to add it
 
@@ -23,7 +25,8 @@ window runs the planner.
 
    In another MCP client, add a server with the command `porelo-mcp` and the argument `planner`.
 
-`porelo-mcp planner` locates the running planner from its local address file and verifies it before every call.
+`porelo-mcp planner` finds the planner's socket in your runtime directory before every call and checks that only your
+account could have made it.
 
 In detail: [The person's planner](binding.md#the-persons-planner)
 

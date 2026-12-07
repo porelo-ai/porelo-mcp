@@ -1,43 +1,32 @@
 package org.fuin.porelo.mcp;
 
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.net.ConnectException;
-import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpConnectTimeoutException;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
-import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.InvalidPathException;
+import java.nio.file.Path;
 import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionStage;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.Flow;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 import java.util.function.Supplier;
-import org.fuin.porelo.planner.client.PlannerAddress;
+import org.fuin.porelo.planner.client.PlannerClient.Call;
+import org.fuin.porelo.planner.client.PlannerClient.Header;
+import org.fuin.porelo.planner.client.PlannerClient.NoAnswer;
+import org.fuin.porelo.planner.client.PlannerClient.NotConnected;
 import org.fuin.porelo.planner.client.PlannerSignature;
-import org.fuin.porelo.wire.Json;
-import org.fuin.porelo.wire.JsonException;
+import org.fuin.porelo.planner.client.PlannerSockets;
 import org.fuin.porelo.wire.LimitFactors;
 import org.jspecify.annotations.Nullable;
 
 /**
- * The person's running planner, called exactly as the window calls it: the address file read, the
- * listener on its port made to prove the token, every request signed in {@code Porelo-Signature}
- * and no answer taken whose {@code Porelo-Answer} does not hold. The token is held only in the
- * address read for a call and never sent.
- *
- * <p>The listener proves the token before every request: a planner that ended leaves its port to
- * whoever binds it next, and nothing else would say so. Each exchange, its answer's body included,
- * ends within its limit, so a listener that stops sending holds no call.
+ * The planner of this account on this machine, reached over its sockets through the planner's own
+ * client, which holds the sockets' checks and HTTP over them. A person's call goes to {@code
+ * planner.sock}, whose mode and folder are the access, unsigned; a task's call goes to {@code
+ * tasks.sock} alone, signed by the task's key over the planner's run read for each call. The
+ * sockets are found anew for every call, so a planner started anew is reached at the next one.
  */
 final class PlannerClient implements Planner {
 
@@ -53,108 +42,134 @@ final class PlannerClient implements Planner {
      */
     static final Duration WRITE = Duration.ofMinutes(10);
 
-    /** How long a proof may take, before the services factor: a planner still starting is slow. */
-    static final Duration PROOF = Duration.ofSeconds(60);
-
-    /** The most an answer may hold, as the window takes. */
-    static final int MOST = 16 * 1024 * 1024;
-
-    private static final int PROOF_MOST = 1024;
-
     /** The most of a refused description's body its words show. */
     private static final int SHOWN = 512;
 
-    private static final String HOST = "127.0.0.1";
-
     private static final String JSON = "application/json";
 
-    private final Supplier<PlannerAddress> addresses;
+    private final Supplier<PlannerSockets> sockets;
+
+    private final Connector connector;
 
     private final LimitFactors limits;
 
     private final Clock clock;
 
+    private final @Nullable Signer signer;
+
     private final SecureRandom random = new SecureRandom();
 
-    private final HttpClient http;
+    /** One socket of the planner, reached within a deadline per exchange. */
+    interface Socket {
 
-    private final Signer signer;
+        /**
+         * One call and its answer.
+         *
+         * @param call The call.
+         * @param deadline How long it may take.
+         * @return The planner's answer, whatever its status.
+         * @throws NotConnected When no byte was written.
+         * @throws NoAnswer When a byte was written but no answer can be read.
+         */
+        org.fuin.porelo.planner.client.PlannerClient.Answer call(Call call, Duration deadline)
+                throws NotConnected, NoAnswer;
 
-    /**
-     * Signs a request: the headers that carry its signature.
-     *
-     * <p>The listener's proof and the check of the answer stay under the address's token, whoever
-     * signs the request.
-     */
+        /**
+         * The planner's run, {@code GET /run} on the tasks' socket.
+         *
+         * @param deadline How long it may take.
+         * @return Its {@value PlannerSignature#RUN_BYTES} bytes.
+         * @throws NotConnected When no byte was written.
+         * @throws NoAnswer When a byte was written but no answer can be read.
+         */
+        byte[] run(Duration deadline) throws NotConnected, NoAnswer;
+    }
+
+    /** Reaches a socket by its path. */
+    @FunctionalInterface
+    interface Connector {
+
+        /**
+         * The socket at a path.
+         *
+         * @param path The socket's path.
+         * @return The socket.
+         */
+        Socket at(Path path);
+
+        /** Through the planner's own client, one connection per exchange. */
+        Connector CLIENT =
+                path ->
+                        new Socket() {
+                            @Override
+                            public org.fuin.porelo.planner.client.PlannerClient.Answer call(
+                                    Call call, Duration deadline) throws NotConnected, NoAnswer {
+                                return new org.fuin.porelo.planner.client.PlannerClient(
+                                                path, deadline)
+                                        .call(call);
+                            }
+
+                            @Override
+                            public byte[] run(Duration deadline) throws NotConnected, NoAnswer {
+                                return new org.fuin.porelo.planner.client.PlannerClient(
+                                                path, deadline)
+                                        .run();
+                            }
+                        };
+    }
+
+    /** Signs a task's request over the planner's run. */
     @FunctionalInterface
     interface Signer {
 
         /**
          * The headers that sign one request.
          *
-         * @param address The planner's address, its token included.
          * @param request What is signed.
+         * @param run The planner's run its eighth field binds.
          * @return The headers, by name.
          * @throws Planner.Unavailable When the request cannot be signed.
          */
-        Map<String, String> sign(PlannerAddress address, PlannerSignature.Request request);
-
-        /** Signs as the window does, with the planner's token in {@code Porelo-Signature}. */
-        Signer WINDOW =
-                (address, request) ->
-                        Map.of(
-                                PlannerSignature.HEADER,
-                                PlannerSignature.requestHeader(address.token(), request));
+        Map<String, String> sign(PlannerSignature.Request request, byte[] run);
     }
 
     /**
-     * Calls the planner the address file names, read anew for every call, signing as the window.
+     * Calls the planner the sockets lead to.
      *
-     * @param addresses Reads the address, throwing {@link Planner.Unavailable} when it cannot.
+     * @param sockets Finds the sockets, throwing {@link PlannerSockets.Unreachable} when it cannot.
+     * @param connector Reaches a socket.
      * @param limits The factors the limits follow.
-     * @param clock The clock requests are signed by.
-     */
-    PlannerClient(Supplier<PlannerAddress> addresses, LimitFactors limits, Clock clock) {
-        this(addresses, limits, clock, Signer.WINDOW);
-    }
-
-    /**
-     * Calls the planner the address file names, read anew for every call.
-     *
-     * @param addresses Reads the address, throwing {@link Planner.Unavailable} when it cannot.
-     * @param limits The factors the limits follow.
-     * @param clock The clock requests are signed by.
-     * @param signer Signs each request.
+     * @param clock The clock a task's requests are signed by.
+     * @param signer Signs a task's request, which then goes to the tasks' socket; {@code null} for
+     *     the person's own calls on the planner's socket.
      */
     PlannerClient(
-            Supplier<PlannerAddress> addresses, LimitFactors limits, Clock clock, Signer signer) {
-        this.signer = signer;
-        this.addresses = addresses;
+            Supplier<PlannerSockets> sockets,
+            Connector connector,
+            LimitFactors limits,
+            Clock clock,
+            @Nullable Signer signer) {
+        this.sockets = sockets;
+        this.connector = connector;
         this.limits = limits;
         this.clock = clock;
-        this.http =
-                HttpClient.newBuilder()
-                        .version(HttpClient.Version.HTTP_1_1)
-                        .followRedirects(HttpClient.Redirect.NEVER)
-                        // Straight to the loopback address, never through a proxy.
-                        .proxy(HttpClient.Builder.NO_PROXY)
-                        .connectTimeout(limits.services(PROOF))
-                        .build();
+        this.signer = signer;
     }
 
     /**
-     * Calls the planner of this account.
+     * Calls the planner of this account as the person, on {@code planner.sock}.
      *
      * @param environment The process's environment, for {@code XDG_RUNTIME_DIR}.
      * @param limits The factors the limits follow.
      * @return The client.
      */
     static PlannerClient of(Map<String, String> environment, LimitFactors limits) {
-        return of(environment, limits, Signer.WINDOW);
+        return new PlannerClient(
+                () -> sockets(environment), Connector.CLIENT, limits, Clock.systemUTC(), null);
     }
 
     /**
-     * Calls the planner of this account, each request signed by the given signer.
+     * Calls the planner of this account as a task, on {@code tasks.sock}, each request signed.
      *
      * @param environment The process's environment, for {@code XDG_RUNTIME_DIR}.
      * @param limits The factors the limits follow.
@@ -163,12 +178,36 @@ final class PlannerClient implements Planner {
      */
     static PlannerClient of(Map<String, String> environment, LimitFactors limits, Signer signer) {
         return new PlannerClient(
-                () -> PlannerAddresses.read(environment), limits, Clock.systemUTC(), signer);
+                () -> sockets(environment), Connector.CLIENT, limits, Clock.systemUTC(), signer);
+    }
+
+    /**
+     * The sockets of this account's planner, under the runtime directory the environment names, or
+     * {@code /run/user/<uid>} when it names none.
+     */
+    static PlannerSockets sockets(Map<String, String> environment) {
+        final long own;
+        try {
+            own = SocketPlace.ownUid();
+        } catch (IOException | RuntimeException ex) {
+            throw new Unavailable(
+                    Reason.SOCKET_REFUSED, "this account's uid is unknown: " + ex.getMessage(), ex);
+        }
+        final Path runtime;
+        try {
+            runtime = PlannerSockets.runtimeDirectory(environment, own);
+        } catch (InvalidPathException ex) {
+            throw new Unavailable(
+                    Reason.SOCKET_REFUSED,
+                    "XDG_RUNTIME_DIR is no usable path: " + ex.getReason(),
+                    ex);
+        }
+        return PlannerSockets.find(runtime, own);
     }
 
     @Override
     public String openApi() {
-        final Answer answer = call(new Request("GET", "/openapi", null));
+        final Planner.Answer answer = call(new Request("GET", "/openapi", null));
         if (answer.status() != 200) {
             final String body = answer.body();
             throw new Unavailable(
@@ -183,188 +222,148 @@ final class PlannerClient implements Planner {
     }
 
     @Override
-    public Answer call(Request request) {
+    public Planner.Answer call(Request request) {
+        method(request.method());
         target(request.target());
-        final PlannerAddress address = proven(addresses.get());
-        final Received received = send(address, request);
-        if (received.status() != 401) {
-            return received.answer();
+        final Signer signing = signer;
+        if (signing == null) {
+            final org.fuin.porelo.planner.client.PlannerClient.Answer answer =
+                    send(connector.at(found().planner()), request, List.of());
+            if (answer.status() == 401) {
+                throw new Unavailable(
+                        Reason.NOT_ACCEPTED, "the planner refused the person's request", null);
+            }
+            return answered(answer);
         }
-        // Only a planner started anew under another port or token is asked once more.
-        final PlannerAddress again = addresses.get();
-        if (again.port() == address.port() && again.token().equals(address.token())) {
-            throw refusedSigned(address);
+        final Socket tasks = connector.at(found().tasks());
+        final byte[] run = run(tasks);
+        final org.fuin.porelo.planner.client.PlannerClient.Answer answer =
+                send(tasks, request, signed(signing, request, run));
+        if (answer.status() != 401) {
+            return answered(answer);
         }
-        final @Nullable Unavailable unproven = prove(again);
-        if (unproven != null) {
-            throw unproven;
+        // Only a planner started anew, under another run, is asked once more: on its socket as
+        // found and checked anew, since a planner that started anew made it anew.
+        final Socket anew = connector.at(found().tasks());
+        final byte[] again = run(anew);
+        if (Arrays.equals(run, again)) {
+            throw refusedSigned();
         }
-        final Received retried = send(again, request);
+        final org.fuin.porelo.planner.client.PlannerClient.Answer retried =
+                send(anew, request, signed(signing, request, again));
         if (retried.status() == 401) {
-            throw refusedSigned(again);
+            throw refusedSigned();
         }
-        return retried.answer();
+        return answered(retried);
     }
 
-    /**
-     * The address whose listener proved the token: on a failed proof the file is read again once,
-     * since the planner may have started anew.
-     */
-    private PlannerAddress proven(PlannerAddress address) {
-        final @Nullable Unavailable first = prove(address);
-        if (first == null) {
-            return address;
-        }
-        final PlannerAddress again = addresses.get();
-        if (again.port() == address.port() && again.token().equals(address.token())) {
-            throw first;
-        }
-        final @Nullable Unavailable second = prove(again);
-        if (second != null) {
-            throw second;
-        }
-        return again;
-    }
-
-    /** Asks the listener for its proof; {@code null} when it gave the one proof. */
-    private @Nullable Unavailable prove(PlannerAddress address) {
-        final byte[] challenge = new byte[PlannerSignature.CHALLENGE];
-        random.nextBytes(challenge);
-        final String body = Json.write(Map.of("challenge", PlannerSignature.base64(challenge)));
-        final Duration limit = limits.services(PROOF);
-        final HttpRequest request =
-                HttpRequest.newBuilder(uri(address, "/proof"))
-                        .timeout(limit)
-                        .header("Content-Type", JSON)
-                        .header("Accept", JSON)
-                        .POST(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8))
-                        .build();
-        final HttpResponse<byte[]> response;
+    /** The planner's sockets, found and checked now. */
+    private PlannerSockets found() {
         try {
-            response = exchange(request, limit, PROOF_MOST);
-        } catch (ConnectException ex) {
-            return new Unavailable(
-                    Reason.NOT_RUNNING,
-                    "no planner listens on port " + address.port() + ": " + ex.getMessage(),
+            return sockets.get();
+        } catch (PlannerSockets.Unreachable ex) {
+            throw new Unavailable(
+                    switch (ex.reason()) {
+                        case NOT_RUNNING -> Reason.NOT_RUNNING;
+                        case REFUSED, TOO_LONG -> Reason.SOCKET_REFUSED;
+                    },
+                    String.valueOf(ex.getMessage()),
                     ex);
-        } catch (IOException | TimeoutException ex) {
-            return notProven(address, "its answer failed: " + ex.getMessage(), ex);
-        } catch (InterruptedException ex) {
-            Thread.currentThread().interrupt();
-            throw unreachable(address, "the call was interrupted", ex);
         }
-        if (response.statusCode() != 200) {
-            return notProven(address, "it answered " + response.statusCode(), null);
-        }
-        final Object json;
-        try {
-            json = Json.parse(new String(response.body(), StandardCharsets.UTF_8));
-        } catch (JsonException ex) {
-            // The listener's words are left out: they are a stranger's.
-            return notProven(address, "its answer is not JSON", null);
-        }
-        if (json instanceof Map<?, ?> fields
-                && fields.size() == 1
-                && fields.get("proof") instanceof String proof
-                && PlannerSignature.proofValid(address.token(), address.port(), challenge, proof)) {
-            return null;
-        }
-        return notProven(address, "its answer is not the proof", null);
     }
 
-    /** One signed request and its answer, its proof checked. */
-    private Received send(PlannerAddress address, Request request) {
-        final byte[] body =
-                request.body() == null
-                        ? new byte[0]
-                        : request.body().getBytes(StandardCharsets.UTF_8);
-        final String type = request.body() == null ? "" : JSON;
+    /** The headers that sign a task's request over a run, its time and nonce fresh. */
+    private List<Header> signed(Signer signing, Request request, byte[] run) {
         final byte[] nonce = new byte[PlannerSignature.NONCE];
         random.nextBytes(nonce);
-        final Map<String, String> signed =
-                signer.sign(
-                        address,
+        final Map<String, String> headers =
+                signing.sign(
                         new PlannerSignature.Request(
                                 request.method(),
                                 request.target(),
-                                host(address.port()),
-                                type,
-                                body,
+                                org.fuin.porelo.planner.client.PlannerClient.HOST,
+                                request.body() == null ? "" : JSON,
+                                body(request),
                                 clock.instant().getEpochSecond(),
-                                nonce));
-        final Duration limit = limits.services(request.method().equals("GET") ? READ : WRITE);
-        final HttpRequest.Builder builder =
-                HttpRequest.newBuilder(uri(address, request.target()))
-                        .timeout(limit)
-                        .header("Accept", JSON)
-                        .method(
-                                request.method(),
-                                request.body() == null
-                                        ? HttpRequest.BodyPublishers.noBody()
-                                        : HttpRequest.BodyPublishers.ofByteArray(body));
-        signed.forEach(builder::header);
-        if (request.body() != null) {
-            builder.header("Content-Type", type);
-        }
-        final HttpResponse<byte[]> response;
+                                nonce),
+                        run);
+        final List<Header> list = new ArrayList<>();
+        headers.forEach((name, value) -> list.add(new Header(name, value)));
+        return list;
+    }
+
+    /** The planner's run; nothing of the call has been sent when it fails. */
+    private byte[] run(Socket tasks) {
+        final Duration limit = limits.services(READ);
         try {
-            response = exchange(builder.build(), limit, MOST);
-        } catch (ConnectException | HttpConnectTimeoutException ex) {
-            // No connection, so nothing was sent.
-            throw unreachable(address, ex.getMessage(), ex);
-        } catch (TimeoutException | IOException ex) {
-            // Sent, or being sent, to the listener that just proved the token, or answered too
-            // largely to read: it may have carried it out.
-            throw noAnswer(address, request, limit, ex);
-        } catch (InterruptedException ex) {
-            Thread.currentThread().interrupt();
-            throw unreachable(address, "the call was interrupted", ex);
-        }
-        if (response.statusCode() == 401) {
-            // The planner signs no 401; a forged one only leads to a fresh proof.
-            return new Received(401, new Answer(401, "", "", null));
-        }
-        final List<String> proofs = response.headers().allValues(PlannerSignature.ANSWER_HEADER);
-        final @Nullable Integer wait =
-                retryAfter(response.headers().firstValue("Retry-After").orElse(null));
-        if (response.statusCode() == 503 && proofs.isEmpty() && wait != null) {
-            // The planner sheds a task's call before judging it, so unproved; believed only as a
-            // bounded wait, nothing of its body.
+            return tasks.run(limit);
+        } catch (NotConnected ex) {
+            throw notRunning(ex);
+        } catch (NoAnswer ex) {
             throw new Unavailable(
-                    Reason.BUSY,
-                    "the planner on port "
-                            + address.port()
-                            + " is busy; ask again after "
-                            + wait
-                            + " seconds",
-                    null,
-                    wait);
+                    Reason.NO_ANSWER,
+                    "the planner gave no run it can read within "
+                            + limit.toSeconds()
+                            + " s ("
+                            + ex.reason()
+                            + "); the call itself was not sent",
+                    ex);
         }
-        if (!PlannerSignature.answerValid(
-                address.token(), nonce, response.statusCode(), response.body(), proofs)) {
+    }
+
+    /** One request and the planner's answer, whatever its status. */
+    private org.fuin.porelo.planner.client.PlannerClient.Answer send(
+            Socket socket, Request request, List<Header> signature) {
+        final List<Header> headers = new ArrayList<>(signature);
+        headers.add(new Header("Accept", JSON));
+        final Duration limit = limits.services(request.method().equals("GET") ? READ : WRITE);
+        try {
+            return socket.call(
+                    new Call(
+                            request.method(),
+                            request.target(),
+                            List.copyOf(headers),
+                            request.body() == null ? null : JSON,
+                            body(request)),
+                    limit);
+        } catch (NotConnected ex) {
+            throw notRunning(ex);
+        } catch (NoAnswer ex) {
             throw new Unavailable(
-                    Reason.ANSWER_FORGED,
-                    "the answer of the planner on port "
-                            + address.port()
-                            + " to "
+                    Reason.NO_ANSWER,
+                    "the planner got "
                             + request.method()
                             + " "
                             + request.target()
-                            + " carries no proof of its token",
-                    null);
+                            + " but gave no answer it can read within "
+                            + limit.toSeconds()
+                            + " s ("
+                            + ex.reason()
+                            + "); it may still carry it out: read what it holds before sending"
+                            + " it again",
+                    ex);
         }
-        return new Received(
-                response.statusCode(),
-                new Answer(
-                        response.statusCode(),
-                        response.headers().firstValue("Content-Type").orElse(""),
-                        new String(response.body(), StandardCharsets.UTF_8),
-                        retryAfter(response.headers().firstValue("Retry-After").orElse(null))));
+    }
+
+    private static byte[] body(Request request) {
+        final String body = request.body();
+        return body == null ? new byte[0] : body.getBytes(StandardCharsets.UTF_8);
+    }
+
+    private static Planner.Answer answered(
+            org.fuin.porelo.planner.client.PlannerClient.Answer answer) {
+        final List<String> types = answer.values("Content-Type");
+        final List<String> waits = answer.values("Retry-After");
+        return new Planner.Answer(
+                answer.status(),
+                types.isEmpty() ? "" : types.get(0),
+                new String(answer.body(), StandardCharsets.UTF_8),
+                retryAfter(waits.isEmpty() ? null : waits.get(0)));
     }
 
     /**
      * The seconds a {@code Retry-After} asks to wait, believed only as plain seconds up to an hour:
-     * the planner's proof does not cover its headers, and it never sends a date.
+     * the planner never sends a date.
      */
     static @Nullable Integer retryAfter(@Nullable String header) {
         if (header == null
@@ -377,158 +376,35 @@ final class PlannerClient implements Planner {
         return seconds <= MOST_RETRY_AFTER ? seconds : null;
     }
 
-    /**
-     * One exchange, its body bounded, ended within its limit whatever the listener does: the
-     * client's own timeout ends with the answer's head.
-     */
-    private HttpResponse<byte[]> exchange(HttpRequest request, Duration limit, int most)
-            throws IOException, InterruptedException, TimeoutException {
-        final CompletableFuture<HttpResponse<byte[]>> pending =
-                http.sendAsync(request, info -> new Bounded(most));
-        try {
-            return pending.get(limit.toNanos(), TimeUnit.NANOSECONDS);
-        } catch (TimeoutException | InterruptedException ex) {
-            pending.cancel(true);
-            throw ex;
-        } catch (ExecutionException ex) {
-            if (ex.getCause() instanceof IOException cause) {
-                throw cause;
-            }
-            throw new IOException(String.valueOf(ex.getCause()), ex.getCause());
+    /** Refuses a method that is not one upper-case word, so it cannot break the request line. */
+    private static void method(String method) {
+        if (method.isEmpty() || !method.chars().allMatch(c -> c >= 'A' && c <= 'Z')) {
+            throw new IllegalArgumentException("'" + method + "' is no request method");
         }
     }
 
-    /** Refuses a target that is not one path and query on the planner's own address. */
+    /**
+     * Refuses a target that is not one path and query: no authority, no fragment, nothing but
+     * visible ASCII, so it cannot break the request line or lead elsewhere.
+     */
     private static void target(String target) {
-        if (!target.startsWith("/") || target.startsWith("//") || target.contains("#")) {
+        if (!target.startsWith("/")
+                || target.startsWith("//")
+                || target.contains("#")
+                || !target.chars().allMatch(c -> c > 0x20 && c < 0x7f)) {
             throw new IllegalArgumentException("'" + target + "' is no request target");
         }
-        final URI uri = uri(new PlannerAddress(1, "x"), target);
-        if (!HOST.equals(uri.getHost()) || uri.getPort() != 1 || uri.getRawUserInfo() != null) {
-            throw new IllegalArgumentException("'" + target + "' leads away from the planner");
-        }
     }
 
-    /** The {@code Host} header the client sends, which leaves out HTTP's own port. */
-    private static String host(int port) {
-        return port == 80 ? HOST : HOST + ":" + port;
-    }
-
-    private static Unavailable notProven(
-            PlannerAddress address, String why, @Nullable Exception cause) {
+    private static Unavailable notRunning(NotConnected ex) {
         return new Unavailable(
-                Reason.PROOF_REFUSED,
-                "the listener on port "
-                        + address.port()
-                        + " did not prove the planner's token: "
-                        + why,
-                cause);
+                Reason.NOT_RUNNING,
+                "no planner takes calls on its socket, so nothing was sent: " + ex.getMessage(),
+                ex);
     }
 
-    private static Unavailable refusedSigned(PlannerAddress address) {
+    private static Unavailable refusedSigned() {
         return new Unavailable(
-                Reason.NOT_ACCEPTED,
-                "the planner on port " + address.port() + " refused a signed request",
-                null);
-    }
-
-    private static Unavailable unreachable(
-            PlannerAddress address, @Nullable String why, @Nullable Exception cause) {
-        return new Unavailable(
-                Reason.UNREACHABLE,
-                "the planner on port " + address.port() + " " + (why == null ? "failed" : why),
-                cause);
-    }
-
-    private static Unavailable noAnswer(
-            PlannerAddress address, Request request, Duration limit, Exception cause) {
-        return new Unavailable(
-                Reason.NO_ANSWER,
-                "the planner on port "
-                        + address.port()
-                        + " got "
-                        + request.method()
-                        + " "
-                        + request.target()
-                        + " but gave no answer it can read within "
-                        + limit.toSeconds()
-                        + " s ("
-                        + (cause instanceof TimeoutException
-                                ? "timed out"
-                                : cause.getMessage() == null
-                                        ? cause.getClass().getSimpleName()
-                                        : cause.getMessage())
-                        + "); it may still carry it out: read what it holds before sending it again",
-                cause);
-    }
-
-    private static URI uri(PlannerAddress address, String target) {
-        return URI.create("http://" + HOST + ":" + address.port() + target);
-    }
-
-    private record Received(int status, Answer answer) {}
-
-    /** An answer's body larger than a planner sends. */
-    static final class TooLarge extends IOException {
-
-        private static final long serialVersionUID = 1L;
-
-        TooLarge(int most) {
-            super("answered more than " + most + " bytes");
-        }
-    }
-
-    /** Collects a body up to a bound, and cancels the exchange the moment it passes it. */
-    private static final class Bounded implements HttpResponse.BodySubscriber<byte[]> {
-
-        private final int most;
-
-        private final ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-
-        private final CompletableFuture<byte[]> done = new CompletableFuture<>();
-
-        private Flow.@Nullable Subscription subscription;
-
-        Bounded(int most) {
-            this.most = most;
-        }
-
-        @Override
-        public CompletionStage<byte[]> getBody() {
-            return done;
-        }
-
-        @Override
-        public void onSubscribe(Flow.Subscription given) {
-            subscription = given;
-            given.request(Long.MAX_VALUE);
-        }
-
-        @Override
-        public void onNext(List<ByteBuffer> items) {
-            for (final ByteBuffer item : items) {
-                if (bytes.size() + item.remaining() > most) {
-                    final Flow.Subscription held = subscription;
-                    if (held != null) {
-                        held.cancel();
-                    }
-                    done.completeExceptionally(new TooLarge(most));
-                    return;
-                }
-                final byte[] chunk = new byte[item.remaining()];
-                item.get(chunk);
-                bytes.writeBytes(chunk);
-            }
-        }
-
-        @Override
-        public void onError(Throwable throwable) {
-            done.completeExceptionally(throwable);
-        }
-
-        @Override
-        public void onComplete() {
-            done.complete(bytes.toByteArray());
-        }
+                Reason.NOT_ACCEPTED, "the planner refused the task's signed request", null);
     }
 }

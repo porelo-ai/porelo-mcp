@@ -1,279 +1,313 @@
 package org.fuin.porelo.mcp;
 
-import com.sun.net.httpserver.HttpExchange;
-import com.sun.net.httpserver.HttpServer;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.net.InetAddress;
-import java.net.InetSocketAddress;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.StandardProtocolFamily;
+import java.net.UnixDomainSocketAddress;
+import java.nio.channels.Channels;
+import java.nio.channels.ServerSocketChannel;
+import java.nio.channels.SocketChannel;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import org.fuin.porelo.planner.client.PlannerAddress;
 import org.fuin.porelo.planner.client.PlannerSignature;
-import org.fuin.porelo.wire.Json;
+import org.fuin.porelo.planner.client.PlannerSockets;
 
 /**
- * A planner for the tests, on a loopback port: it proves its token, checks each request's signature
- * as the planner's CallSignature does, answers 401 to one that does not hold, and signs its
- * answers, each part of which a test may break.
+ * A planner for the tests, on its two Unix sockets as the planner makes them: {@code planner.sock}
+ * takes the person's calls unsigned, {@code tasks.sock} answers {@code GET /run} and takes only a
+ * call whose task signature {@code ssh-keygen} verifies over the run it binds, answering 401 to any
+ * other. Each part a test may break.
  */
 final class StandInPlanner implements AutoCloseable {
-
-    private static final Pattern SIGNED =
-            Pattern.compile("porelo-planner-request-1;t=([0-9]+);n=([A-Za-z0-9_-]{22});s=.*");
-
-    private final HttpServer server;
-
-    private final String token;
-
-    /** Every request that reached it, the proofs too: method, target, headers and body. */
-    final List<String> seen = Collections.synchronizedList(new ArrayList<>());
-
-    /** Whether it answers a proof with the right one. */
-    volatile boolean proves = true;
-
-    /** Whether it signs its answers under its token. */
-    volatile boolean signsAnswers = true;
-
-    /** Whether its answers to signed requests carry no proof header at all. */
-    volatile boolean omitsProof;
-
-    /** Whether it answers every signed request 401. */
-    volatile boolean refusesAll;
-
-    /** Whether it sends the head of its answer to a signed request and then stops sending. */
-    volatile boolean stalls;
-
-    /** Whether it takes a signed request and never answers it, holding the connection. */
-    volatile boolean silent;
-
-    /** Whether it takes a signed request and closes the connection without an answer. */
-    volatile boolean drops;
-
-    /** The status and body it answers a signed request with. */
-    volatile int status = 200;
-
-    /** The body it answers a signed request with; the request's own body when {@code null}. */
-    volatile String body = "{\"ok\":true}";
-
-    /** The Retry-After header it sends with a signed request's answer, or {@code null} for none. */
-    volatile String retryAfter;
-
-    /** The description it answers {@code GET /openapi} with, or {@code null} to answer as any. */
-    volatile String openApi;
-
-    /**
-     * The allowed-signers file a request in the task form is verified against, or {@code null} to
-     * take only the window's form.
-     */
-    volatile java.nio.file.Path certifiers;
-
-    /** Where a task form's verification writes its scratch files. */
-    volatile java.nio.file.Path scratch;
-
-    /** The principal of each task form request it accepted, in order. */
-    final List<String> callers = Collections.synchronizedList(new ArrayList<>());
 
     private static final Pattern TASK_SIGNED =
             Pattern.compile(
                     Pattern.quote(TaskKeys.LABEL)
                             + ";t=([0-9]+);n=([A-Za-z0-9_-]{22});s=([A-Za-z0-9_-]+)");
 
-    StandInPlanner(String token) throws IOException {
-        this.token = token;
-        this.server =
-                HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
-        server.createContext("/", this::handle);
-        // A stalled answer holds its own thread, never the server's dispatcher.
-        server.setExecutor(java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor());
-        server.start();
+    private static final int MOST_HEAD = 64 * 1024;
+
+    private final SecureRandom random = new SecureRandom();
+
+    private final Path runtime;
+
+    private final Path directory;
+
+    private final List<ServerSocketChannel> listeners = new ArrayList<>();
+
+    /**
+     * Every request that reached it: the socket ({@code planner} or {@code tasks}), method, target,
+     * headers and body.
+     */
+    final List<String> seen = Collections.synchronizedList(new ArrayList<>());
+
+    /** Whether it sends the head of its answer and then stops sending. */
+    volatile boolean stalls;
+
+    /** Whether its answers are framed in chunks, as Tomcat frames a stream. */
+    volatile boolean chunked;
+
+    /** The status it answers a call with. */
+    volatile int status = 200;
+
+    /** The body it answers a call with; the request's own body when {@code null}. */
+    volatile String body = "{\"ok\":true}";
+
+    /** The Retry-After header it sends with an answer, or {@code null} for none. */
+    volatile String retryAfter;
+
+    /** The description it answers {@code GET /openapi} with, or {@code null} to answer as any. */
+    volatile String openApi;
+
+    /**
+     * The allowed-signers file a task's call is verified against; none taken while {@code null}.
+     */
+    volatile Path certifiers;
+
+    /** Where a task signature's verification writes its scratch files. */
+    volatile Path scratch;
+
+    /** Counted down when a call arrives while {@link #release} holds the answers. */
+    final java.util.concurrent.CountDownLatch arrived = new java.util.concurrent.CountDownLatch(1);
+
+    /** When set, each call but the run's and the description's waits for it before its answer. */
+    volatile java.util.concurrent.CountDownLatch release;
+
+    /** The principal of each task call it accepted, in order. */
+    final List<String> callers = Collections.synchronizedList(new ArrayList<>());
+
+    private volatile byte[] run = new byte[PlannerSignature.RUN_BYTES];
+
+    /**
+     * Starts listening in {@code <parent>/run/porelo-planner}.
+     *
+     * @param parent A directory of the test's own.
+     */
+    StandInPlanner(Path parent) throws IOException {
+        this.runtime = owned(Files.createDirectories(parent.resolve("run")));
+        this.directory = owned(Files.createDirectories(runtime.resolve(PlannerSockets.DIRECTORY)));
+        random.nextBytes(run);
+        listen(PlannerSockets.PLANNER, false);
+        listen(PlannerSockets.TASKS, true);
     }
 
-    int port() {
-        return server.getAddress().getPort();
+    /** The runtime directory the planner's sockets lie under, for {@code XDG_RUNTIME_DIR}. */
+    Path runtime() {
+        return runtime;
     }
 
-    PlannerAddress address() {
-        return new PlannerAddress(port(), token);
+    /** A new run, as a planner started anew has: signatures over the old one no longer hold. */
+    void startAnew() {
+        final byte[] fresh = new byte[PlannerSignature.RUN_BYTES];
+        random.nextBytes(fresh);
+        run = fresh;
     }
 
     @Override
     public void close() {
-        server.stop(0);
+        for (final ServerSocketChannel listener : listeners) {
+            try {
+                listener.close();
+            } catch (IOException ex) {
+                // Closing a test's listener; the socket's file goes below.
+            }
+        }
+        for (final String name : List.of(PlannerSockets.PLANNER, PlannerSockets.TASKS)) {
+            try {
+                Files.deleteIfExists(directory.resolve(name));
+            } catch (IOException ex) {
+                // The temporary directory goes with the test.
+            }
+        }
     }
 
-    private void handle(HttpExchange exchange) throws IOException {
-        try (exchange) {
-            final byte[] received = exchange.getRequestBody().readAllBytes();
-            final String target =
-                    exchange.getRequestURI().getRawPath()
-                            + (exchange.getRequestURI().getRawQuery() == null
-                                    ? ""
-                                    : "?" + exchange.getRequestURI().getRawQuery());
+    static Path owned(Path folder) throws IOException {
+        Files.setPosixFilePermissions(folder, PosixFilePermissions.fromString("rwx------"));
+        return folder;
+    }
+
+    private void listen(String name, boolean tasks) throws IOException {
+        final Path path = directory.resolve(name);
+        final ServerSocketChannel listener = ServerSocketChannel.open(StandardProtocolFamily.UNIX);
+        listener.bind(UnixDomainSocketAddress.of(path));
+        Files.setPosixFilePermissions(path, PosixFilePermissions.fromString("rw-------"));
+        listeners.add(listener);
+        Thread.ofVirtual()
+                .start(
+                        () -> {
+                            while (listener.isOpen()) {
+                                final SocketChannel channel;
+                                try {
+                                    channel = listener.accept();
+                                } catch (IOException ex) {
+                                    return;
+                                }
+                                // A stalled answer holds its own thread, never the listener's.
+                                Thread.ofVirtual().start(() -> serve(channel, tasks));
+                            }
+                        });
+    }
+
+    private void serve(SocketChannel channel, boolean tasks) {
+        try (channel;
+                InputStream in = Channels.newInputStream(channel);
+                OutputStream out = Channels.newOutputStream(channel)) {
+            final Received request = read(in);
             seen.add(
-                    exchange.getRequestMethod()
+                    (tasks ? "tasks " : "planner ")
+                            + request.method
                             + " "
-                            + target
+                            + request.target
                             + " "
-                            + exchange.getRequestHeaders()
+                            + request.headers
                             + " "
-                            + new String(received, StandardCharsets.UTF_8));
-            if (target.equals("/proof")) {
-                proof(exchange, received);
-                return;
-            }
-            final String type = exchange.getRequestHeaders().getFirst("Content-Type");
-            final String taskHeader =
-                    exchange.getRequestHeaders().getFirst(PlannerSignature.TASK_HEADER);
-            final byte[] nonce;
-            if (taskHeader != null) {
-                nonce = taskNonce(exchange, target, type, received, taskHeader);
-                if (nonce == null) {
-                    answer(exchange, null, 401, new byte[0]);
-                    return;
-                }
-            } else {
-                final String header =
-                        exchange.getRequestHeaders().getFirst(PlannerSignature.HEADER);
-                final Matcher signed = header == null ? null : SIGNED.matcher(header);
-                if (refusesAll || signed == null || !signed.matches()) {
-                    answer(exchange, null, 401, new byte[0]);
-                    return;
-                }
-                nonce = Base64.getUrlDecoder().decode(signed.group(2));
-                final String expected =
-                        PlannerSignature.requestHeader(
-                                token,
-                                new PlannerSignature.Request(
-                                        exchange.getRequestMethod(),
-                                        target,
-                                        exchange.getRequestHeaders().getFirst("Host"),
-                                        type == null ? "" : type,
-                                        received,
-                                        Long.parseLong(signed.group(1)),
-                                        nonce));
-                if (!expected.equals(header)) {
-                    answer(exchange, null, 401, new byte[0]);
-                    return;
-                }
-            }
-            if (silent) {
-                try {
-                    Thread.sleep(60_000);
-                } catch (InterruptedException ex) {
-                    Thread.currentThread().interrupt();
+                            + new String(request.body, StandardCharsets.UTF_8));
+            if (request.target.equals("/run")) {
+                if (tasks && request.method.equals("GET")) {
+                    answer(out, 200, "application/octet-stream", run.clone());
+                } else {
+                    answer(out, 404, "application/json", new byte[0]);
                 }
                 return;
             }
-            if (drops) {
-                // Closed without a status line: the client sees the connection end unanswered.
+            if (tasks && !verified(request)) {
+                answer(out, 401, "application/problem+json", new byte[0]);
                 return;
             }
             if (stalls) {
-                exchange.sendResponseHeaders(200, 100);
-                exchange.getResponseBody().write(new byte[10]);
-                exchange.getResponseBody().flush();
-                try {
-                    Thread.sleep(60_000);
-                } catch (InterruptedException ex) {
-                    Thread.currentThread().interrupt();
-                }
+                out.write(
+                        "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n0123456789"
+                                .getBytes(StandardCharsets.US_ASCII));
+                out.flush();
+                Thread.sleep(60_000);
                 return;
             }
             final String described = openApi;
-            if (described != null && target.equals("/openapi")) {
-                answer(exchange, nonce, 200, described.getBytes(StandardCharsets.UTF_8));
+            if (described != null && request.target.equals("/openapi")) {
+                answer(out, 200, "application/json", described.getBytes(StandardCharsets.UTF_8));
                 return;
             }
-            final String answered =
-                    body == null ? new String(received, StandardCharsets.UTF_8) : body;
-            answer(exchange, nonce, status, answered.getBytes(StandardCharsets.UTF_8));
+            final java.util.concurrent.CountDownLatch held = release;
+            if (held != null) {
+                arrived.countDown();
+                held.await();
+            }
+            final String answered = body;
+            answer(
+                    out,
+                    status,
+                    "application/json",
+                    answered == null ? request.body : answered.getBytes(StandardCharsets.UTF_8));
+        } catch (IOException ex) {
+            // The caller went away; its test sees what it got.
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
         }
     }
 
-    /**
-     * The nonce of a request in the task form whose signature {@code ssh-keygen} accepts over the
-     * bytes rebuilt from what arrived, its principal kept; {@code null} for any other.
-     */
-    private byte[] taskNonce(
-            HttpExchange exchange, String target, String type, byte[] received, String header)
-            throws IOException {
-        final java.nio.file.Path allowed = certifiers;
-        final Matcher signed = TASK_SIGNED.matcher(header);
-        if (refusesAll
-                || allowed == null
-                || !signed.matches()
-                || exchange.getRequestHeaders().containsKey(PlannerSignature.HEADER)) {
-            return null;
+    /** Whether a task's call carries a signature {@code ssh-keygen} verifies over today's run. */
+    private boolean verified(Received request) throws IOException, InterruptedException {
+        final Path allowed = certifiers;
+        final String header =
+                request.headers.get(PlannerSignature.TASK_HEADER.toLowerCase(Locale.ROOT));
+        final Matcher signed = header == null ? null : TASK_SIGNED.matcher(header);
+        if (allowed == null || signed == null || !signed.matches()) {
+            return false;
         }
-        final byte[] nonce = Base64.getUrlDecoder().decode(signed.group(2));
+        final String type = request.headers.get("content-type");
         final byte[] bytes =
                 PlannerSignature.taskRequestBytes(
                         new PlannerSignature.Request(
-                                exchange.getRequestMethod(),
-                                target,
-                                exchange.getRequestHeaders().getFirst("Host"),
+                                request.method,
+                                request.target,
+                                request.headers.getOrDefault("host", ""),
                                 type == null ? "" : type,
-                                received,
+                                request.body,
                                 Long.parseLong(signed.group(1)),
-                                nonce),
-                        token);
+                                Base64.getUrlDecoder().decode(signed.group(2))),
+                        run);
         final String armored =
                 "-----BEGIN SSH SIGNATURE-----\n"
                         + Base64.getMimeEncoder(70, "\n".getBytes(StandardCharsets.US_ASCII))
                                 .encodeToString(Base64.getUrlDecoder().decode(signed.group(3)))
                         + "\n-----END SSH SIGNATURE-----\n";
-        final String principal;
-        try {
-            principal = TaskKeys.verified(allowed, scratch, bytes, armored);
-        } catch (InterruptedException ex) {
-            Thread.currentThread().interrupt();
-            return null;
-        }
+        final String principal = TaskKeys.verified(allowed, scratch, bytes, armored);
         if (principal == null) {
-            return null;
+            return false;
         }
         callers.add(principal);
-        return nonce;
+        return true;
     }
 
-    private void proof(HttpExchange exchange, byte[] received) throws IOException {
-        final Object json = Json.parse(new String(received, StandardCharsets.UTF_8));
-        final String challenge = (String) ((Map<?, ?>) json).get("challenge");
-        final String proof =
-                proves
-                        ? PlannerSignature.proof(
-                                token, port(), Base64.getUrlDecoder().decode(challenge))
-                        : PlannerSignature.proof(
-                                token + "x", port(), Base64.getUrlDecoder().decode(challenge));
-        final byte[] bytes = Json.write(Map.of("proof", proof)).getBytes(StandardCharsets.UTF_8);
-        exchange.getResponseHeaders().set("Content-Type", "application/json");
-        exchange.sendResponseHeaders(200, bytes.length);
-        exchange.getResponseBody().write(bytes);
-    }
-
-    private void answer(HttpExchange exchange, byte[] nonce, int code, byte[] bytes)
-            throws IOException {
-        if (nonce != null && !omitsProof) {
-            exchange.getResponseHeaders()
-                    .set(
-                            PlannerSignature.ANSWER_HEADER,
-                            PlannerSignature.answerHeader(
-                                    signsAnswers ? token : token + "x", nonce, code, bytes));
-        }
+    private void answer(OutputStream out, int code, String type, byte[] bytes) throws IOException {
+        final StringBuilder head = new StringBuilder();
+        head.append("HTTP/1.1 ").append(code).append(" X\r\n");
+        head.append("Content-Type: ").append(type).append("\r\n");
         final String retry = retryAfter;
-        if (nonce != null && retry != null) {
-            exchange.getResponseHeaders().set("Retry-After", retry);
+        if (retry != null) {
+            head.append("Retry-After: ").append(retry).append("\r\n");
         }
-        exchange.getResponseHeaders().set("Content-Type", "application/json");
-        exchange.sendResponseHeaders(code, bytes.length == 0 ? -1 : bytes.length);
-        if (bytes.length > 0) {
-            exchange.getResponseBody().write(bytes);
+        head.append("Connection: close\r\n");
+        if (chunked) {
+            head.append("Transfer-Encoding: chunked\r\n\r\n");
+            out.write(head.toString().getBytes(StandardCharsets.US_ASCII));
+            for (int at = 0; at < bytes.length; at += 7) {
+                final int size = Math.min(7, bytes.length - at);
+                out.write((Integer.toHexString(size) + "\r\n").getBytes(StandardCharsets.US_ASCII));
+                out.write(bytes, at, size);
+                out.write("\r\n".getBytes(StandardCharsets.US_ASCII));
+            }
+            out.write("0\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+        } else {
+            head.append("Content-Length: ").append(bytes.length).append("\r\n\r\n");
+            out.write(head.toString().getBytes(StandardCharsets.US_ASCII));
+            out.write(bytes);
         }
+        out.flush();
     }
+
+    /** One request: its head up to the empty line, then the body its Content-Length names. */
+    private static Received read(InputStream in) throws IOException {
+        final ByteArrayOutputStream head = new ByteArrayOutputStream();
+        int matched = 0;
+        while (matched < 4) {
+            final int next = in.read();
+            if (next < 0 || head.size() > MOST_HEAD) {
+                throw new IOException("no whole request head");
+            }
+            head.write(next);
+            matched =
+                    (next == (matched % 2 == 0 ? '\r' : '\n')) ? matched + 1 : next == '\r' ? 1 : 0;
+        }
+        final List<String> lines = List.of(head.toString(StandardCharsets.US_ASCII).split("\r\n"));
+        final String[] start = lines.get(0).split(" ");
+        final Map<String, String> headers = new LinkedHashMap<>();
+        for (final String line : lines.subList(1, lines.size())) {
+            final int colon = line.indexOf(':');
+            if (colon > 0) {
+                headers.put(
+                        line.substring(0, colon).trim().toLowerCase(Locale.ROOT),
+                        line.substring(colon + 1).trim());
+            }
+        }
+        final int length = Integer.parseInt(headers.getOrDefault("content-length", "0"));
+        return new Received(start[0], start[1], headers, in.readNBytes(length));
+    }
+
+    private record Received(
+            String method, String target, Map<String, String> headers, byte[] body) {}
 }

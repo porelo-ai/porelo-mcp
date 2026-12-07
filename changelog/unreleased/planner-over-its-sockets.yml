@@ -1,0 +1,2 @@
+title: 'Reach the planner of the account on this machine over its Unix sockets, through the planner''s own client: a person''s calls on planner.sock, unsigned, a task''s on tasks.sock alone, each signed; no address file is read, no token held and no TCP connection made. A planner''s 503 VerifierBusy reaches a task as the planner''s refusal with its Retry-After.'
+type: changed

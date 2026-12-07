@@ -3,450 +3,563 @@ package org.fuin.porelo.mcp;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowableOfType;
 
-import java.net.ServerSocket;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.Deque;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.Supplier;
-import org.fuin.porelo.planner.client.PlannerAddress;
+import org.fuin.porelo.planner.client.PlannerClient.Answer;
+import org.fuin.porelo.planner.client.PlannerClient.Call;
+import org.fuin.porelo.planner.client.PlannerClient.Header;
+import org.fuin.porelo.planner.client.PlannerClient.NoAnswer;
+import org.fuin.porelo.planner.client.PlannerClient.NotConnected;
+import org.fuin.porelo.planner.client.PlannerSignature;
+import org.fuin.porelo.planner.client.PlannerSockets;
 import org.fuin.porelo.wire.LimitFactors;
-import org.junit.jupiter.api.AfterEach;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 /**
- * porelo-mcp calls the planner as the window does: only a listener that proved the token gets a
- * request, every request is signed, and no answer is taken without the planner's proof.
+ * porelo-mcp reaches the planner over its sockets: the person's calls on {@code planner.sock},
+ * unsigned; a task's on {@code tasks.sock} alone, each signed over the planner's run, read for each
+ * call and once more after a 401.
  */
 class PlannerClientTest {
 
-    private static final String TOKEN = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8";
+    private static final Path PLANNER = Path.of("/run/user/1000/porelo-planner/planner.sock");
 
-    private static final String OTHER = "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8";
+    private static final Path TASKS = Path.of("/run/user/1000/porelo-planner/tasks.sock");
 
-    private final List<StandInPlanner> planners = new ArrayList<>();
+    private static final byte[] RUN = filled(1);
 
-    @TempDir Path runtime;
+    private static final byte[] OTHER_RUN = filled(2);
 
-    @AfterEach
-    void stopThePlanners() {
-        planners.forEach(StandInPlanner::close);
-    }
+    private static final Clock CLOCK =
+            Clock.fixed(Instant.ofEpochSecond(1_800_000_000L), ZoneOffset.UTC);
 
-    // Harm: the person's board read or changed wrongly, or a refusal of the planner's lost.
+    /** Every exchange on every socket, in order: the socket's name, then what was sent. */
+    private final List<String> seen = Collections.synchronizedList(new ArrayList<>());
+
+    private final StandIn planner = new StandIn("planner");
+
+    private final StandIn tasks = new StandIn("tasks");
+
+    /** The runs each signature was made over, in order. */
+    private final List<byte[]> signedOver = new ArrayList<>();
+
+    /** The requests each signature was made over, in order. */
+    private final List<PlannerSignature.Request> signedRequests = new ArrayList<>();
+
+    // Harm: the person's board read or changed wrongly, a refusal of the planner's lost, or a
+    // person's call sent where tasks are judged.
     @Test
-    void aSignedCallGetsThePlannersAnswerWhateverItsStatus() throws Exception {
-        final StandInPlanner planner = planner(TOKEN);
-        final PlannerClient client = client(planner::address);
+    void aPersonsCallGoesUnsignedToThePlannersSocketAloneAndGetsItsAnswer() {
+        planner.answers.add(answer(409, "{\"title\":\"RunChanged\"}"));
 
-        final Planner.Answer moved =
-                client.call(new Planner.Request("POST", "/projects/p/moves?x=1", "{\"a\":1}"));
-        planner.status = 409;
-        planner.body = "{\"title\":\"RunChanged\"}";
-        final Planner.Answer refused = client.call(new Planner.Request("GET", "/projects/p", null));
+        final Planner.Answer answer =
+                person().call(new Planner.Request("POST", "/projects/p/moves?x=1", "{\"a\":1}"));
 
-        assertThat(moved.status()).as("the move's status").isEqualTo(200);
-        assertThat(moved.body()).as("the move's answer").isEqualTo("{\"ok\":true}");
-        assertThat(refused.status()).as("a refusal's status").isEqualTo(409);
-        assertThat(refused.body()).as("a refusal's body").isEqualTo("{\"title\":\"RunChanged\"}");
-        assertThat(planner.seen)
-                .as("each request goes to a listener proved right before it")
-                .extracting(line -> line.substring(0, line.indexOf(' ', 5)))
+        assertThat(answer.status()).as("the refusal's status").isEqualTo(409);
+        assertThat(answer.body()).as("the refusal's body").isEqualTo("{\"title\":\"RunChanged\"}");
+        assertThat(answer.contentType()).as("its type").isEqualTo("application/json");
+        assertThat(seen)
+                .as("one call on planner.sock, no run read, nothing on tasks.sock")
                 .containsExactly(
-                        "POST /proof",
-                        "POST /projects/p/moves?x=1",
-                        "POST /proof",
-                        "GET /projects/p");
-        assertNoToken(planner);
+                        "planner POST /projects/p/moves?x=1 [Accept] application/json {\"a\":1}");
     }
 
-    // Harm: the seconds the planner asks a caller to wait lost, or a value no planner sends taken
-    // as a wait of hours.
+    // Harm: a task's request sent where the person's calls are taken, or sent unsigned.
     @Test
-    void aRefusalsRetryAfterIsKeptOnlyAsPlainSecondsUpToAnHour() throws Exception {
-        final StandInPlanner planner = planner(TOKEN);
-        final PlannerClient client = client(planner::address);
-        planner.status = 503;
-        planner.body = "{\"title\":\"BoardLoading\"}";
-        final Map<String, Integer> kept = new LinkedHashMap<>();
-        for (final String header :
-                List.of(
-                        "2",
-                        "0",
-                        "3600",
-                        "soon",
-                        "-1",
-                        "3601",
-                        "99999",
-                        "",
-                        "0002",
-                        "00002",
-                        "Wed, 21 Oct 2026 07:28:00 GMT")) {
-            planner.retryAfter = header;
-            final Integer seconds =
-                    client.call(new Planner.Request("GET", "/projects/p", null)).retryAfter();
-            kept.put(header, seconds);
-        }
-        planner.retryAfter = null;
-        final Integer none =
-                client.call(new Planner.Request("GET", "/projects/p", null)).retryAfter();
+    void aTasksCallGoesToTheTasksSocketAloneSignedOverTheRunReadForIt() {
+        tasks.runs.add(RUN);
+        tasks.runs.add(OTHER_RUN);
+        tasks.answers.add(answer(200, "{\"ok\":true}"));
+        tasks.answers.add(answer(200, "{\"ok\":true}"));
+        final PlannerClient client = task(signing());
 
-        final Map<String, Integer> expected = new LinkedHashMap<>();
-        expected.put("2", 2);
-        expected.put("0", 0);
-        expected.put("3600", 3600);
-        expected.put("soon", null);
-        expected.put("-1", null);
-        expected.put("3601", null);
-        expected.put("99999", null);
-        expected.put("", null);
-        expected.put("0002", 2);
-        expected.put("00002", null);
-        expected.put("Wed, 21 Oct 2026 07:28:00 GMT", null);
-        assertThat(kept).as("plain seconds of 0 to 3600 only, per header sent").isEqualTo(expected);
-        assertThat(none).as("no header, no wait").isNull();
+        client.call(new Planner.Request("GET", "/projects/p", null));
+        client.call(new Planner.Request("GET", "/projects/p", null));
+
+        assertThat(seen)
+                .as("each call reads the run, then sends signed, all on tasks.sock")
+                .containsExactly(
+                        "tasks GET /run",
+                        "tasks GET /projects/p [Signed, Accept] ",
+                        "tasks GET /run",
+                        "tasks GET /projects/p [Signed, Accept] ");
+        assertThat(signedOver)
+                .as("each signature is over the run read right before it")
+                .containsExactly(RUN, OTHER_RUN);
     }
 
-    // Harm: the person's request, its body and signature, sent to a stranger on the port.
+    // Harm: a request porelod did not sign reaches the planner.
     @Test
-    void aListenerThatDoesNotProveTheTokenGetsNoRequest() throws Exception {
-        final StandInPlanner planner = planner(TOKEN);
-        planner.proves = false;
-
-        assertThat(reason(client(planner::address), new Planner.Request("GET", "/projects", null)))
-                .as("a listener without the proof")
-                .isEqualTo(Planner.Reason.PROOF_REFUSED);
-        assertThat(planner.seen)
-                .as("nothing but the proof reached it")
-                .allMatch(line -> line.startsWith("POST /proof "));
-    }
-
-    // Harm: a stranger's answer taken for the planner's.
-    @Test
-    void anAnswerWithoutThePlannersProofIsNotTaken() throws Exception {
-        final StandInPlanner planner = planner(TOKEN);
-        planner.signsAnswers = false;
-
-        assertThat(reason(client(planner::address), new Planner.Request("GET", "/projects", null)))
-                .as("an answer with a wrong Porelo-Answer")
-                .isEqualTo(Planner.Reason.ANSWER_FORGED);
-    }
-
-    // Harm: a busy planner's answer to a task's call read as a forgery, so the agent stops trusting
-    // the planner instead of asking again a second later.
-    @Test
-    void anUnprovedServiceUnavailableWithItsWaitIsBusy() throws Exception {
-        final StandInPlanner planner = planner(TOKEN);
-        planner.omitsProof = true;
-        planner.status = 503;
-        planner.retryAfter = "1";
-        planner.body = "{\"title\":\"VerifierBusy\"}";
-
-        final Planner.Unavailable busy =
-                catchThrowableOfType(
-                        Planner.Unavailable.class,
-                        () ->
-                                client(planner::address)
-                                        .call(new Planner.Request("GET", "/projects", null)));
-
-        assertThat(busy).as("refused as unavailable").isNotNull();
-        assertThat(busy.reason()).as("busy, not forged").isEqualTo(Planner.Reason.BUSY);
-        assertThat(busy.retryAfter()).as("the wait it asked for").isEqualTo(1);
-        assertThat(busy.getMessage())
-                .as("says so, and nothing of the body")
-                .contains("busy")
-                .doesNotContain("VerifierBusy")
-                .doesNotContain(TOKEN);
-    }
-
-    // Harm: any unproved answer let through as busy, or a wrong proof forgiven.
-    @Test
-    void anUnprovedAnswerOtherThanABusyOneStaysForged() throws Exception {
-        final StandInPlanner planner = planner(TOKEN);
-        planner.status = 503;
-        planner.retryAfter = "1";
-        planner.signsAnswers = false;
-        final Planner.Reason wrongProof =
-                reason(client(planner::address), new Planner.Request("GET", "/projects", null));
-        planner.signsAnswers = true;
-        planner.omitsProof = true;
-        planner.retryAfter = null;
-        final List<Planner.Reason> noWait = new java.util.ArrayList<>();
-        for (String wait : java.util.Arrays.asList(null, "3601", "soon", "")) {
-            planner.retryAfter = wait;
-            noWait.add(
-                    reason(
-                            client(planner::address),
-                            new Planner.Request("GET", "/projects", null)));
-        }
-        planner.retryAfter = "1";
-        planner.status = 500;
-        final Planner.Reason otherStatus =
-                reason(client(planner::address), new Planner.Request("GET", "/projects", null));
-
-        assertThat(List.of(wrongProof, otherStatus))
-                .as("a wrong proof, another status: forged")
-                .containsOnly(Planner.Reason.ANSWER_FORGED);
-        assertThat(noWait)
-                .as("a 503 without a wait of plain seconds up to an hour: forged")
-                .hasSize(4)
-                .containsOnly(Planner.Reason.ANSWER_FORGED);
-    }
-
-    // Harm: a planner that is not running reported as something else, or as tools that answer.
-    @Test
-    void noAddressFileAndNoListenerAreNamedAsNoPlannerRunning() throws Exception {
-        final int free;
-        try (ServerSocket socket = new ServerSocket(0)) {
-            free = socket.getLocalPort();
-        }
-        final long own = SocketPlace.ownUid();
-
-        assertThat(
-                        reason(
-                                client(() -> PlannerAddresses.read(runtime, own)),
-                                new Planner.Request("GET", "/projects", null)))
-                .as("no planner.json")
-                .isEqualTo(Planner.Reason.NOT_RUNNING);
-        assertThat(
-                        reason(
-                                client(() -> new PlannerAddress(free, TOKEN)),
-                                new Planner.Request("GET", "/projects", null)))
-                .as("nobody listening on the port")
-                .isEqualTo(Planner.Reason.NOT_RUNNING);
-    }
-
-    // Harm: calls lost after the planner started anew, or a refusing planner asked forever.
-    @Test
-    void aRefusalIsTriedOnceMoreOnlyWhenThePlannerStartedAnew() throws Exception {
-        final StandInPlanner old = planner(TOKEN);
-        old.refusesAll = true;
-        final StandInPlanner restarted = planner(OTHER);
-        final AtomicReference<PlannerAddress> file = new AtomicReference<>(old.address());
-
-        assertThat(reason(client(file::get), new Planner.Request("GET", "/projects", null)))
-                .as("401 from the planner the file still names")
-                .isEqualTo(Planner.Reason.NOT_ACCEPTED);
-
+    void aTasksCallThatCannotBeSignedIsSentNowhereButTheRunsRead() {
+        tasks.runs.add(RUN);
         final PlannerClient client =
-                client(
-                        () -> {
-                            final PlannerAddress now = file.get();
-                            file.set(restarted.address());
-                            return now;
+                task(
+                        (request, run) -> {
+                            throw new Planner.Unavailable(
+                                    Planner.Reason.NOT_SIGNED, "refused", null);
                         });
-        file.set(old.address());
-        assertThat(client.call(new Planner.Request("GET", "/projects", null)).status())
-                .as("the planner the file names after a 401 answers")
-                .isEqualTo(200);
-        assertNoToken(old);
-        assertNoToken(restarted);
-    }
-
-    // Harm: a call held for good by a listener that sends the head of an answer and stops.
-    @Test
-    void aListenerThatStopsSendingItsAnswerEndsTheCallWithinItsLimit() throws Exception {
-        final StandInPlanner planner = planner(TOKEN);
-        planner.stalls = true;
-        final PlannerClient client =
-                new PlannerClient(
-                        planner::address, LimitFactors.parse("services=0.1"), Clock.systemUTC());
-        final long started = System.nanoTime();
-
-        assertThat(reason(client, new Planner.Request("GET", "/projects", null)))
-                .as("a body that never ends")
-                .isEqualTo(Planner.Reason.NO_ANSWER);
-        assertThat(java.time.Duration.ofNanos(System.nanoTime() - started))
-                .as("ended near its 3 s limit, not held")
-                .isLessThan(java.time.Duration.ofSeconds(20));
-    }
-
-    // Harm: a request the planner may still carry out reported as never having reached it, so
-    // the agent sends it again and the board gets it twice.
-    @Test
-    void aRequestLeftUnansweredSaysThePlannerMayStillCarryItOut() throws Exception {
-        final StandInPlanner planner = planner(TOKEN);
-        planner.silent = true;
-        final PlannerClient client =
-                new PlannerClient(
-                        planner::address, LimitFactors.parse("services=0.1"), Clock.systemUTC());
-        final long started = System.nanoTime();
 
         final Planner.Unavailable failed =
-                unavailable(client, new Planner.Request("GET", "/projects/p", null));
+                unavailable(client, new Planner.Request("POST", "/projects/p/changes", "{}"));
 
-        assertThat(failed.reason())
-                .as("a request left unanswered")
-                .isEqualTo(Planner.Reason.NO_ANSWER);
-        assertThat(failed.getMessage())
-                .as("the words tell the caller to read before sending again")
-                .contains("may still carry it out", "read what it holds");
-        assertThat(java.time.Duration.ofNanos(System.nanoTime() - started))
-                .as("a read ends near its 3 s, a tenth of 30 seconds")
-                .isLessThan(java.time.Duration.ofSeconds(10));
+        assertThat(failed.reason()).as("why").isEqualTo(Planner.Reason.NOT_SIGNED);
+        assertThat(seen).as("only the run was read").containsExactly("tasks GET /run");
     }
 
-    // Harm: the same, when the connection ends after the planner took the request; or
-    // porelo-mcp sending the write a second time itself.
+    // Harm: a task cut off for good by a planner that was started anew, or a refused request sent
+    // again and again.
     @Test
-    void aConnectionThatEndsWithoutAnAnswerSaysThePlannerMayStillCarryItOut() throws Exception {
-        final StandInPlanner planner = planner(TOKEN);
-        planner.drops = true;
+    void aRefusedTaskCallIsSentOnceMoreOnlyWhenThePlannerRunsAnew() {
+        tasks.runs.add(RUN);
+        tasks.runs.add(OTHER_RUN);
+        tasks.answers.add(answer(401, ""));
+        tasks.answers.add(answer(200, "{\"ok\":true}"));
 
-        assertThat(
-                        reason(
-                                client(planner::address),
-                                new Planner.Request("POST", "/projects/p/changes", "{}")))
-                .as("a connection closed after the request, unanswered")
-                .isEqualTo(Planner.Reason.NO_ANSWER);
-        assertThat(planner.seen)
-                .as("the write was sent once, never again")
-                .filteredOn(line -> line.startsWith("POST /projects/p/changes "))
-                .hasSize(1);
+        final Planner.Answer answer =
+                task(signing()).call(new Planner.Request("GET", "/projects/p", null));
+
+        assertThat(answer.status()).as("the second planner's answer").isEqualTo(200);
+        assertThat(signedOver).as("signed over each run").containsExactly(RUN, OTHER_RUN);
+        assertThat(seen)
+                .containsExactly(
+                        "tasks GET /run",
+                        "tasks GET /projects/p [Signed, Accept] ",
+                        "tasks GET /run",
+                        "tasks GET /projects/p [Signed, Accept] ");
     }
 
-    // Harm: a write the planner carried out, answered too largely to read, reported as never sent,
-    // so the agent sends it again.
+    // Harm: a request the planner refused sent again to the same planner.
     @Test
-    void aWriteAnsweredTooLargelyToReadSaysThePlannerMayHaveCarriedItOut() throws Exception {
-        final StandInPlanner planner = planner(TOKEN);
-        planner.body = "x".repeat(PlannerClient.MOST + 1);
+    void aRefusedTaskCallUnderTheSameRunIsNotAccepted() {
+        tasks.runs.add(RUN);
+        tasks.runs.add(RUN);
+        tasks.answers.add(answer(401, ""));
 
-        assertThat(
-                        reason(
-                                client(planner::address),
-                                new Planner.Request("POST", "/projects/p/changes", "{}")))
-                .as("a write whose answer passes the bound")
-                .isEqualTo(Planner.Reason.NO_ANSWER);
+        final Planner.Unavailable failed =
+                unavailable(task(signing()), new Planner.Request("GET", "/projects/p", null));
+
+        assertThat(failed.reason()).as("why").isEqualTo(Planner.Reason.NOT_ACCEPTED);
+        assertThat(seen)
+                .as("the run read again, the call sent once")
+                .containsExactly(
+                        "tasks GET /run",
+                        "tasks GET /projects/p [Signed, Accept] ",
+                        "tasks GET /run");
+    }
+
+    // Harm: a request refused twice sent a third time.
+    @Test
+    void aSecondRefusalAfterThePlannerRanAnewEndsTheCall() {
+        tasks.runs.add(RUN);
+        tasks.runs.add(OTHER_RUN);
+        tasks.answers.add(answer(401, ""));
+        tasks.answers.add(answer(401, ""));
+
+        assertThat(unavailable(task(signing()), new Planner.Request("GET", "/p", null)).reason())
+                .isEqualTo(Planner.Reason.NOT_ACCEPTED);
+        assertThat(seen).filteredOn(line -> line.startsWith("tasks GET /p ")).hasSize(2);
+    }
+
+    // Harm: the person's call retried against a planner that answers the person nothing but 401.
+    @Test
+    void aRefusalOnThePlannersSocketIsNotAcceptedAtOnce() {
+        planner.answers.add(answer(401, ""));
+
+        assertThat(unavailable(person(), new Planner.Request("GET", "/p", null)).reason())
+                .isEqualTo(Planner.Reason.NOT_ACCEPTED);
+        assertThat(seen).containsExactly("planner GET /p [Accept] ");
+    }
+
+    // Harm: the wait a busy planner asks for lost, or a wait of hours believed.
+    @Test
+    void aRefusalsRetryAfterIsKeptOnlyAsPlainSecondsUpToAnHour() {
+        for (final String wait : List.of("1", "3600")) {
+            planner.answers.add(answer(503, "{\"title\":\"VerifierBusy\"}", "Retry-After", wait));
+            assertThat(person().call(new Planner.Request("GET", "/p", null)).retryAfter())
+                    .as("Retry-After " + wait)
+                    .isEqualTo(Integer.valueOf(wait));
+        }
+        planner.answers.add(answer(503, "{}"));
+        assertThat(person().call(new Planner.Request("GET", "/p", null)).retryAfter())
+                .as("no Retry-After")
+                .isNull();
+        planner.answers.add(answer(503, "{}", "Retry-After", "0"));
+        assertThat(person().call(new Planner.Request("GET", "/p", null)).retryAfter())
+                .as("Retry-After 0")
+                .isZero();
+        for (final String wait :
+                List.of("3601", "-1", "1.5", "", "00002", "Wed, 21 Oct 2015 07:28:00 GMT")) {
+            planner.answers.add(answer(503, "{}", "Retry-After", wait));
+            assertThat(person().call(new Planner.Request("GET", "/p", null)).retryAfter())
+                    .as("Retry-After " + wait)
+                    .isNull();
+        }
+    }
+
+    // Harm: a resent request that repeats its nonce refused as a replay, or one signed over a body
+    // type it is not sent with.
+    @Test
+    void aResentTaskCallIsSignedAnewOverItsOwnTypeAndBody() {
+        tasks.runs.add(RUN);
+        tasks.runs.add(OTHER_RUN);
+        tasks.answers.add(answer(401, ""));
+        tasks.answers.add(answer(200, "{}"));
+
+        task(signing()).call(new Planner.Request("POST", "/p/changes", "{\"a\":1}"));
+
+        assertThat(signedRequests).hasSize(2);
+        assertThat(signedRequests.get(0).nonce())
+                .as("a fresh nonce for the resend")
+                .isNotEqualTo(signedRequests.get(1).nonce());
+        assertThat(signedRequests)
+                .as("signed over the type and body sent")
+                .allSatisfy(
+                        signed -> {
+                            assertThat(signed.contentType()).isEqualTo("application/json");
+                            assertThat(new String(signed.body(), StandardCharsets.UTF_8))
+                                    .isEqualTo("{\"a\":1}");
+                            assertThat(signed.time()).isEqualTo(1_800_000_000L);
+                        });
+        assertThat(seen)
+                .filteredOn(line -> line.startsWith("tasks POST "))
+                .containsOnly("tasks POST /p/changes [Signed, Accept] application/json {\"a\":1}");
+    }
+
+    // Harm: a resend after a planner's restart sent over a socket nobody checked since.
+    @Test
+    void aResendFindsAndChecksTheSocketsAnew() {
+        final int[] found = {0};
+        tasks.runs.add(RUN);
+        tasks.runs.add(OTHER_RUN);
+        tasks.answers.add(answer(401, ""));
+        tasks.answers.add(answer(200, "{}"));
+        final PlannerClient client =
+                new PlannerClient(
+                        () -> {
+                            found[0]++;
+                            return new PlannerSockets(PLANNER, TASKS);
+                        },
+                        this::socket,
+                        LimitFactors.DEFAULT,
+                        CLOCK,
+                        signing());
+
+        client.call(new Planner.Request("GET", "/p", null));
+
+        assertThat(found[0]).as("found for the call and again for its resend").isEqualTo(2);
+    }
+
+    // Harm: a call sent while the run's read found nobody, or named as one that may have been
+    // carried out.
+    @Test
+    void aRunFindingNobodyIsNotRunningAndNothingIsSent() {
+        tasks.failures.add(new NotConnected("refused", null));
+
+        assertThat(unavailable(task(signing()), new Planner.Request("GET", "/p", null)).reason())
+                .isEqualTo(Planner.Reason.NOT_RUNNING);
+        assertThat(signedOver).as("nothing signed").isEmpty();
+    }
+
+    // Harm: the run's read waiting longer than a read may, or cut off before.
+    @Test
+    void theRunIsReadWithinAReadsLimitTimesTheFactor() {
+        tasks.runs.add(RUN);
+        tasks.answers.add(answer(200, "{}"));
+        final PlannerClient client =
+                new PlannerClient(
+                        () -> new PlannerSockets(PLANNER, TASKS),
+                        this::socket,
+                        LimitFactors.parse("services=0.1"),
+                        CLOCK,
+                        signing());
+
+        client.call(new Planner.Request("POST", "/p/changes", "{}"));
+
+        assertThat(tasks.deadlines).containsExactly(Duration.ofSeconds(3), Duration.ofSeconds(60));
+    }
+
+    // Harm: a runtime directory the environment names that is no path taken as a refused
+    // description, or ending the process.
+    @Test
+    void aRuntimeDirectoryThatIsNoPathIsASocketRefused() {
+        final Planner.Unavailable failed =
+                catchThrowableOfType(
+                        Planner.Unavailable.class,
+                        () -> PlannerClient.sockets(Map.of("XDG_RUNTIME_DIR", "/run/a\u0000b")));
+
+        assertThat(failed).as("refused").isNotNull();
+        assertThat(failed.reason()).isEqualTo(Planner.Reason.SOCKET_REFUSED);
+    }
+
+    // Harm: a request line broken by a method no description names.
+    @Test
+    void aMethodThatIsNotOneUpperCaseWordIsNeverSent() {
+        for (final String method : List.of("", "get", "GET /x HTTP/1.1\r\nX:", "G T")) {
+            assertThat(
+                            catchThrowableOfType(
+                                    IllegalArgumentException.class,
+                                    () -> person().call(new Planner.Request(method, "/p", null))))
+                    .as(method)
+                    .isNotNull();
+        }
+        assertThat(seen).isEmpty();
+    }
+
+    // Harm: an agent told the planner may still carry out a call that never left, or the reverse.
+    @Test
+    void nothingSentIsNotRunningAndNoAnswerSaysThePlannerMayStillCarryItOut() {
+        planner.failures.add(new NotConnected("refused", null));
+        planner.failures.add(new NoAnswer(NoAnswer.Reason.TIMED_OUT, "timed out", null));
+
+        final Planner.Unavailable notSent =
+                unavailable(person(), new Planner.Request("POST", "/p/changes", "{}"));
+        final Planner.Unavailable sent =
+                unavailable(person(), new Planner.Request("POST", "/p/changes", "{}"));
+
+        assertThat(notSent.reason()).isEqualTo(Planner.Reason.NOT_RUNNING);
+        assertThat(notSent.getMessage()).contains("nothing was sent");
+        assertThat(sent.reason()).isEqualTo(Planner.Reason.NO_ANSWER);
+        assertThat(sent.getMessage()).contains("TIMED_OUT", "may still carry it out");
+    }
+
+    // Harm: an agent told a call may have been carried out when only the run's read failed.
+    @Test
+    void aRunThatCannotBeReadSaysTheCallWasNotSent() {
+        tasks.failures.add(new NoAnswer(NoAnswer.Reason.MALFORMED, "31 bytes", null));
+
+        final Planner.Unavailable failed =
+                unavailable(task(signing()), new Planner.Request("POST", "/p/changes", "{}"));
+
+        assertThat(failed.reason()).isEqualTo(Planner.Reason.NO_ANSWER);
+        assertThat(failed.getMessage()).contains("MALFORMED", "was not sent");
+        assertThat(seen).containsExactly("tasks GET /run");
+    }
+
+    // Harm: a socket another account placed used, or a missing planner shown as a foreign one.
+    @ParameterizedTest
+    @EnumSource(PlannerSockets.Reason.class)
+    void socketsThatCannotBeFoundAreNamedAndNothingIsSent(PlannerSockets.Reason reason) {
+        final PlannerClient client =
+                new PlannerClient(
+                        () -> {
+                            throw new PlannerSockets.Unreachable(reason, "the check", null);
+                        },
+                        this::socket,
+                        LimitFactors.DEFAULT,
+                        CLOCK,
+                        null);
+
+        assertThat(unavailable(client, new Planner.Request("GET", "/p", null)).reason())
+                .isEqualTo(
+                        reason == PlannerSockets.Reason.NOT_RUNNING
+                                ? Planner.Reason.NOT_RUNNING
+                                : Planner.Reason.SOCKET_REFUSED);
+        assertThat(seen).isEmpty();
+    }
+
+    // Harm: a planner started anew on new sockets never reached again.
+    @Test
+    void theSocketsAreFoundAnewForEveryCall() {
+        final int[] found = {0};
+        planner.answers.add(answer(200, "{}"));
+        planner.answers.add(answer(200, "{}"));
+        final PlannerClient client =
+                new PlannerClient(
+                        () -> {
+                            found[0]++;
+                            return new PlannerSockets(PLANNER, TASKS);
+                        },
+                        this::socket,
+                        LimitFactors.DEFAULT,
+                        CLOCK,
+                        null);
+
+        client.call(new Planner.Request("GET", "/p", null));
+        client.call(new Planner.Request("GET", "/p", null));
+
+        assertThat(found[0]).isEqualTo(2);
     }
 
     // Harm: a slow board write cut off while the planner still works on it, its outcome unknown.
     @Test
-    void aWriteWaitsTenMinutesTimesTheFactor() throws Exception {
-        final StandInPlanner planner = planner(TOKEN);
-        planner.silent = true;
+    void aWriteWaitsTenMinutesAndAReadThirtySecondsTimesTheFactor() {
         final PlannerClient client =
                 new PlannerClient(
-                        planner::address, LimitFactors.parse("services=0.1"), Clock.systemUTC());
-        final AtomicReference<Planner.Unavailable> ended = new AtomicReference<>();
-        final Thread call =
-                Thread.ofVirtual()
-                        .start(
-                                () ->
-                                        ended.set(
-                                                unavailable(
-                                                        client,
-                                                        new Planner.Request(
-                                                                "POST",
-                                                                "/projects/p/changes",
-                                                                "{}"))));
+                        () -> new PlannerSockets(PLANNER, TASKS),
+                        this::socket,
+                        LimitFactors.parse("services=0.1"),
+                        CLOCK,
+                        null);
+        planner.answers.add(answer(200, "{}"));
+        planner.answers.add(answer(200, "{}"));
 
-        call.join(java.time.Duration.ofSeconds(15));
-        final boolean waiting = call.isAlive();
-        planner.close();
-        call.join(java.time.Duration.ofSeconds(20));
+        client.call(new Planner.Request("POST", "/p/changes", "{}"));
+        client.call(new Planner.Request("GET", "/p", null));
 
-        assertThat(waiting)
-                .as("a write still waits after 15 s of its 60 s, a tenth of 10 minutes")
-                .isTrue();
-        assertThat(ended.get()).as("the write ends once the planner is gone").isNotNull();
-        assertThat(ended.get().reason())
-                .as("a write whose connection ended unanswered")
-                .isEqualTo(Planner.Reason.NO_ANSWER);
-        assertThat(planner.seen)
-                .as("the write was sent once, never again")
-                .filteredOn(line -> line.startsWith("POST /projects/p/changes "))
-                .hasSize(1);
+        assertThat(planner.deadlines)
+                .containsExactly(Duration.ofSeconds(60), Duration.ofSeconds(3));
     }
 
-    // Harm: the person's signed request sent to another host than the planner's.
+    // Harm: a request line broken or a request sent to another host than the planner.
     @Test
-    void aTargetThatLeadsAwayFromThePlannerIsNeverSent() throws Exception {
-        final StandInPlanner planner = planner(TOKEN);
-        final PlannerClient client = client(planner::address);
-
+    void aTargetThatIsNotOnePathAndQueryIsNeverSent() {
         for (final String target :
-                new String[] {"@elsewhere.example/x", "//elsewhere.example/x", "/x#y", "x"}) {
+                List.of("http://elsewhere/p", "//elsewhere/p", "/p#x", "/p q", "/p\r\nX: y", "p")) {
             assertThat(
                             catchThrowableOfType(
                                     IllegalArgumentException.class,
-                                    () -> client.call(new Planner.Request("GET", target, null))))
-                    .as("the target %s", target)
+                                    () -> person().call(new Planner.Request("GET", target, null))))
+                    .as(target)
                     .isNotNull();
         }
-        assertThat(planner.seen).as("nothing was sent, not even a proof").isEmpty();
+        assertThat(seen).isEmpty();
     }
 
-    // Harm: a call repeated without end against planners that refuse it.
+    // Harm: an error page taken as the planner's description.
     @Test
-    void aSecondRefusalAfterThePlannerStartedAnewEndsTheCall() throws Exception {
-        final StandInPlanner old = planner(TOKEN);
-        old.refusesAll = true;
-        final StandInPlanner restarted = planner(OTHER);
-        restarted.refusesAll = true;
-        final AtomicReference<PlannerAddress> file = new AtomicReference<>(old.address());
+    void aDescriptionAnsweredWithAnotherStatusIsNoDescription() {
+        planner.answers.add(answer(404, "not here"));
 
-        assertThat(
-                        reason(
-                                client(
-                                        () -> {
-                                            final PlannerAddress now = file.get();
-                                            file.set(restarted.address());
-                                            return now;
-                                        }),
-                                new Planner.Request("GET", "/projects", null)))
-                .as("401 from the planner started anew too")
-                .isEqualTo(Planner.Reason.NOT_ACCEPTED);
-        assertThat(restarted.seen)
-                .as("the planner started anew asked once")
-                .filteredOn(line -> line.startsWith("GET "))
-                .hasSize(1);
+        final Planner.Unavailable failed =
+                catchThrowableOfType(Planner.Unavailable.class, () -> person().openApi());
+
+        assertThat(failed.reason()).isEqualTo(Planner.Reason.NO_DESCRIPTION);
     }
 
-    // Harm: tools made from an answer that is no description.
-    @Test
-    void aDescriptionAnsweredWithAnotherStatusIsNoDescription() throws Exception {
-        final StandInPlanner planner = planner(TOKEN);
-        planner.status = 404;
-
-        assertThat(
-                        catchThrowableOfType(
-                                Planner.Unavailable.class,
-                                () -> client(planner::address).openApi()))
-                .as("GET /openapi answered 404")
-                .extracting(Planner.Unavailable::reason)
-                .isEqualTo(Planner.Reason.NO_DESCRIPTION);
+    private PlannerClient person() {
+        return new PlannerClient(
+                () -> new PlannerSockets(PLANNER, TASKS),
+                this::socket,
+                LimitFactors.DEFAULT,
+                CLOCK,
+                null);
     }
 
-    private StandInPlanner planner(String token) throws Exception {
-        final StandInPlanner planner = new StandInPlanner(token);
-        planners.add(planner);
-        return planner;
+    private PlannerClient task(PlannerClient.Signer signer) {
+        return new PlannerClient(
+                () -> new PlannerSockets(PLANNER, TASKS),
+                this::socket,
+                LimitFactors.DEFAULT,
+                CLOCK,
+                signer);
     }
 
-    private static PlannerClient client(Supplier<PlannerAddress> addresses) {
-        return new PlannerClient(addresses, LimitFactors.DEFAULT, Clock.systemUTC());
+    /** Signs as porelod would, keeping the run each signature binds. */
+    private PlannerClient.Signer signing() {
+        return (request, run) -> {
+            assertThat(request.host()).as("the signed Host").isEqualTo("localhost");
+            signedOver.add(run.clone());
+            signedRequests.add(request);
+            return Map.of("Signed", HexFormat.of().formatHex(run));
+        };
     }
 
-    private Planner.Reason reason(PlannerClient client, Planner.Request request) {
-        return unavailable(client, request).reason();
+    private PlannerClient.Socket socket(Path path) {
+        if (path.equals(PLANNER)) {
+            return planner;
+        }
+        if (path.equals(TASKS)) {
+            return tasks;
+        }
+        throw new AssertionError("no socket at " + path);
     }
 
-    private Planner.Unavailable unavailable(PlannerClient client, Planner.Request request) {
+    private static Planner.Unavailable unavailable(PlannerClient client, Planner.Request request) {
         final Planner.Unavailable failed =
                 catchThrowableOfType(Planner.Unavailable.class, () -> client.call(request));
         assertThat(failed).as("the call fails").isNotNull();
-        assertThat(failed.getMessage()).as("the words of a failure").doesNotContain(TOKEN, OTHER);
         return failed;
     }
 
-    private static void assertNoToken(StandInPlanner planner) {
-        assertThat(planner.seen)
-                .as("no request carries a token itself")
-                .noneMatch(line -> line.contains(TOKEN) || line.contains(OTHER));
+    private static Answer answer(int status, String body, String... headers) {
+        final List<Header> list = new ArrayList<>();
+        list.add(new Header("Content-Type", "application/json"));
+        for (int i = 0; i < headers.length; i += 2) {
+            list.add(new Header(headers[i], headers[i + 1]));
+        }
+        return new Answer(status, list, body.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static byte[] filled(int value) {
+        final byte[] bytes = new byte[PlannerSignature.RUN_BYTES];
+        Arrays.fill(bytes, (byte) value);
+        return bytes;
+    }
+
+    /** One socket of a planner for the tests, answering from its queues. */
+    private final class StandIn implements PlannerClient.Socket {
+
+        private final String name;
+
+        final Deque<Answer> answers = new ArrayDeque<>();
+
+        final Deque<byte[]> runs = new ArrayDeque<>();
+
+        final Deque<Exception> failures = new ArrayDeque<>();
+
+        final List<Duration> deadlines = new ArrayList<>();
+
+        StandIn(String name) {
+            this.name = name;
+        }
+
+        @Override
+        public Answer call(Call call, Duration deadline) throws NotConnected, NoAnswer {
+            deadlines.add(deadline);
+            fail();
+            seen.add(
+                    name
+                            + " "
+                            + call.method()
+                            + " "
+                            + call.target()
+                            + " "
+                            + call.headers().stream().map(Header::name).toList()
+                            + (call.contentType() == null ? "" : " " + call.contentType())
+                            + " "
+                            + new String(call.body(), StandardCharsets.UTF_8));
+            final @Nullable Answer next = answers.poll();
+            if (next == null) {
+                throw new AssertionError("no answer left on " + name);
+            }
+            return next;
+        }
+
+        @Override
+        public byte[] run(Duration deadline) throws NotConnected, NoAnswer {
+            deadlines.add(deadline);
+            seen.add(name + " GET /run");
+            fail();
+            final byte @Nullable [] next = runs.poll();
+            if (next == null) {
+                throw new AssertionError("no run left on " + name);
+            }
+            return next;
+        }
+
+        private void fail() throws NotConnected, NoAnswer {
+            final @Nullable Exception failure = failures.poll();
+            if (failure instanceof NotConnected notConnected) {
+                throw notConnected;
+            }
+            if (failure instanceof NoAnswer noAnswer) {
+                throw noAnswer;
+            }
+        }
     }
 }

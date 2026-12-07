@@ -136,14 +136,14 @@ class NativeServeIT {
         }
     }
 
-    // Harm: a native build whose planner client - its HTTP, its signatures - was left out.
+    // Harm: a native build whose planner client - its sockets, its HTTP - was left out.
     @Test
     void plannerOffersThePlannersOperationsMarkedForAgentsAndCallsThem() throws Exception {
         String described = PlannerCommandTest.description();
-        try (StandInPlanner planner = new StandInPlanner(PlannerCommandTest.TOKEN)) {
+        try (StandInPlanner planner = new StandInPlanner(directory)) {
             planner.openApi = described;
             planner.body = "{\"id\":\"p#1\"}";
-            Path runtime = PlannerCommandTest.runtime(directory, planner.port());
+            Path runtime = planner.runtime();
 
             PlannerCommandTest.Ran ran =
                     PlannerCommandTest.run(
@@ -163,11 +163,14 @@ class NativeServeIT {
                     .as("the operations marked for agents: %s", ran.err())
                     .containsExactlyInAnyOrderElementsOf(PlannerCommandTest.meant(described));
             assertThat(((Map<?, ?>) ran.answers().get(1).get("result")).get("structuredContent"))
-                    .as("the planner's signed answer, its proof checked")
+                    .as("the planner's answer")
                     .isEqualTo(Map.of("id", "p#1"));
             assertThat(planner.seen)
+                    .as("every request on the person's socket, none on the tasks'")
+                    .allMatch(line -> line.startsWith("planner "));
+            assertThat(planner.seen)
                     .as("the call went to the issue's path, its segment encoded")
-                    .anyMatch(line -> line.startsWith("GET /projects/p/issues/p%231 "));
+                    .anyMatch(line -> line.startsWith("planner GET /projects/p/issues/p%231 "));
             assertThat(ran.code()).as("the process ended well: %s", ran.err()).isZero();
         }
     }

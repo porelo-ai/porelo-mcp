@@ -191,10 +191,10 @@ class ServeCommandTest {
     // Harm: a task whose project file never allowed the planner reaching it all the same.
     @Test
     void onASocketThatDoesNotSignForThePlannerNoPlannerToolIsListed() throws Exception {
-        try (StandInPlanner planner = new StandInPlanner(PlannerCommandTest.TOKEN);
+        try (StandInPlanner planner = new StandInPlanner(directory);
                 var daemon = new StandInDaemon(directory, StandInDaemon.tasks1(), Map.of())) {
             planner.openApi = PlannerCommandTest.description();
-            Path runtime = PlannerCommandTest.runtime(directory, planner.port());
+            Path runtime = planner.runtime();
             Path socket = mcpDirectory().resolve("t.sock");
             Started started =
                     start(
@@ -257,7 +257,7 @@ class ServeCommandTest {
         Path keyDirectory =
                 PlannerCommandTest.owned(Files.createDirectory(directory.resolve("keys")));
         TaskKeys keys = new TaskKeys(keyDirectory, "task:walk357:t-1");
-        try (StandInPlanner planner = new StandInPlanner(PlannerCommandTest.TOKEN);
+        try (StandInPlanner planner = new StandInPlanner(directory);
                 var daemon =
                         new StandInDaemon(
                                 directory, described, Map.of("SignFor", keys.signFor()))) {
@@ -265,7 +265,7 @@ class ServeCommandTest {
             planner.certifiers = keys.allowed();
             planner.scratch = Files.createDirectory(directory.resolve("scratch"));
             planner.body = "{\"id\":\"story-a\"}";
-            Path runtime = PlannerCommandTest.runtime(directory, planner.port());
+            Path runtime = planner.runtime();
             Path mcp = PlannerCommandTest.owned(Files.createDirectory(directory.resolve("mcp")));
             Path socket = mcp.resolve("t.sock");
             List<String> command = new ArrayList<>(program);
@@ -295,13 +295,41 @@ class ServeCommandTest {
                     request(
                             socket,
                             McpHttpServerTest.post(McpHttpServerTest.LIST, "Bearer " + TOKEN));
-            String called =
-                    request(
-                            socket,
-                            McpHttpServerTest.post(
-                                    TaskPlannerTest.call(2, "getStory", Map.of("story", "story-a")),
-                                    "Bearer " + TOKEN));
+            planner.release = new java.util.concurrent.CountDownLatch(1);
+            java.util.concurrent.atomic.AtomicReference<String> answer =
+                    new java.util.concurrent.atomic.AtomicReference<>();
+            Thread calling =
+                    Thread.ofVirtual()
+                            .start(
+                                    () -> {
+                                        try {
+                                            answer.set(
+                                                    request(
+                                                            socket,
+                                                            McpHttpServerTest.post(
+                                                                    TaskPlannerTest.call(
+                                                                            2,
+                                                                            "getStory",
+                                                                            Map.of(
+                                                                                    "story",
+                                                                                    "story-a")),
+                                                                    "Bearer " + TOKEN)));
+                                        } catch (IOException ex) {
+                                            answer.set(ex.toString());
+                                        }
+                                    });
+            boolean arrived = planner.arrived.await(20, TimeUnit.SECONDS);
+            // Read while the planner holds the call open, so a connection of the call's own shows.
+            List<Long> sockets = socketInodes(process.pid());
+            List<Long> tcp = tcpSockets(process.pid());
+            planner.release.countDown();
+            calling.join(java.time.Duration.ofSeconds(20));
+            String called = answer.get();
             process.destroy();
+
+            assertThat(arrived).as("the call reached the planner: %s", started.errors()).isTrue();
+            assertThat(sockets).as("the check sees the process's sockets at all").isNotEmpty();
+            assertThat(tcp).as("no TCP socket while a planner call is open").isEmpty();
 
             assertThat(listed)
                     .as("the planner's tools: %s", started.errors())
@@ -323,8 +351,14 @@ class ServeCommandTest {
                     .contains("\"isError\":false")
                     .contains("story-a");
             assertThat(planner.seen)
+                    .as("every request on the tasks' socket, none on the person's")
+                    .allMatch(line -> line.startsWith("tasks "));
+            assertThat(planner.seen)
                     .as("the call reaches the principal's project")
-                    .anyMatch(seen -> seen.startsWith("GET /projects/walk357/stories/story-a "));
+                    .anyMatch(
+                            seen ->
+                                    seen.startsWith(
+                                            "tasks GET /projects/walk357/stories/story-a "));
             assertThat(planner.callers)
                     .as("every request verified for the task's principal")
                     .isNotEmpty()

@@ -352,7 +352,7 @@ class PlannerDaemonTest {
         FakePlanner planner = new FakePlanner();
         PlannerDaemon daemon =
                 new PlannerDaemon(planner, OpenApiTools.of(Json.write(OpenApiToolsTest.fixture())));
-        assertThatThrownBy(() -> daemon.call("proveToken", Map.of()))
+        assertThatThrownBy(() -> daemon.call("getRun", Map.of()))
                 .as("only offered operations can be called")
                 .isInstanceOf(VarlinkException.class);
         assertThat(planner.requests).as("no request for an excluded operation").isEmpty();

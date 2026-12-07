@@ -91,19 +91,21 @@ each is answered is in [binding.md](binding.md#mcp-versions).
 What would change the answer: no client the agents use offering the first era any more, when it is dropped; or a later
 version of the second era, which is added beside `2026-07-28`.
 
-## The planner's forms and address file come from the planner's client
+## The planner's sockets and forms come from the planner's client
 
-`porelo-mcp` reads the planner's address file and builds and checks the planner's signed forms (request, answer, proof,
-task request) only through `org.fuin.porelo:porelo-planner-client`, the planner's own jar; it holds no copy of them.
+`porelo-mcp` finds and checks the planner's sockets, speaks HTTP over them and builds the task request form only
+through `org.fuin.porelo:porelo-planner-client`, the planner's own jar; it holds no copy of them.
 
 - A second copy was held equal to the planner only by a pinned test vector, so a change of form on the planner's side
-  reached `porelo-mcp` as a red test at best. The planner now owns its file's form, its checks and its forms in Java
-  once, with the vectors in its own tests.
+  reached `porelo-mcp` as a red test at best. The planner now owns its sockets, their checks and its forms in Java
+  once, with the vectors in its own tests. The JDK's HTTP client reaches no Unix socket, so the jar's own small HTTP/1.1
+  client is the one both the window's side and `porelo-mcp` use.
 - The jar depends on the JDK and JSpecify alone and uses no reflection, so the native executable needs no
   reachability metadata for it.
-- What stays here: the time limits, the mapping of failures to `NOT_RUNNING`, `ADDRESS_REFUSED`, `UNREACHABLE` and
-  `NO_ANSWER`, and the signer seam, whose task signer has `porelod`'s `SignFor` sign, for the service `planner`, the bytes the jar builds.
-  `PlannerFormsTest` refuses a class of `porelo-mcp` that holds a form label or the address file's name.
+- What stays here: the time limits, the choice of socket, the read of the run and the one resend after a `401`, the
+  mapping of failures to `NOT_RUNNING`, `SOCKET_REFUSED` and `NO_ANSWER`, and the signer seam, whose task signer has
+  `porelod`'s `SignFor` sign, for the service `planner`, the bytes the jar builds. `PlannerFormsTest` refuses a class of
+  `porelo-mcp` that holds a form label, the address file's name, a token form or the JDK's HTTP client.
 
 What would change the answer: a planner form that cannot be built without a dependency the native executable cannot
 take.
