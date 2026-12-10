@@ -93,7 +93,7 @@ final class TaskKeys {
      * principal given at each call.
      */
     VarlinkServer.Method signFor(java.util.function.Supplier<String> principal) {
-        return (parameters, replies) -> {
+        return (caller, parameters, replies) -> {
             if (!SERVICE.equals(parameters.get("service"))) {
                 throw new VarlinkException(
                         "org.fuin.porelo.Tasks1.ServiceNotSigned",

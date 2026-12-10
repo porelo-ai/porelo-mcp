@@ -87,7 +87,7 @@ class NativeServeIT {
         Map<String, org.fuin.porelo.wire.varlink.VarlinkServer.Method> methods =
                 Map.of(
                         "McpMethods",
-                        (parameters, replies) ->
+                        (caller, parameters, replies) ->
                                 replies.last(StdioCommandTest.never(java.util.List.of("Panic"))));
         try (var daemon = new StandInDaemon(directory, StandInDaemon.tasks1(), methods)) {
             Process process =

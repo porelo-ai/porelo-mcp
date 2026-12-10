@@ -62,7 +62,7 @@ class HttpStreamsTest {
         start(
                 Map.of(
                         "Tail",
-                        (parameters, replies) -> {
+                        (caller, parameters, replies) -> {
                             replies.more(Map.of("line", "one"));
                             // The next waits until the client has the first: nothing is held back.
                             try {
@@ -106,7 +106,10 @@ class HttpStreamsTest {
     // agent in a task gets a 502 for every streamed call.
     @Test
     void aStreamedAnswerIsFramedInChunksAndEndedByTheLastOne() throws Exception {
-        start(Map.of("Tail", (parameters, replies) -> replies.last(Map.of("line", "only"))));
+        start(
+                Map.of(
+                        "Tail",
+                        (caller, parameters, replies) -> replies.last(Map.of("line", "only"))));
 
         try (SocketChannel client = connect()) {
             send(client, call(1, "Tail", "p-1"), true);
@@ -131,7 +134,7 @@ class HttpStreamsTest {
         start(
                 Map.of(
                         "Tail",
-                        (parameters, replies) -> {
+                        (caller, parameters, replies) -> {
                             if (replies.streaming()) {
                                 replies.more(Map.of("line", "streamed"));
                             }
@@ -174,7 +177,7 @@ class HttpStreamsTest {
         start(
                 Map.of(
                         "Start",
-                        (parameters, replies) -> {
+                        (caller, parameters, replies) -> {
                             working.countDown();
                             while (replies.open()) {
                                 try {
@@ -244,7 +247,7 @@ class HttpStreamsTest {
         start(
                 Map.of(
                         "Watch",
-                        (parameters, replies) -> {
+                        (caller, parameters, replies) -> {
                             reached.set(true);
                             while (replies.open()) {
                                 try {
@@ -307,7 +310,7 @@ class HttpStreamsTest {
         start(
                 Map.of(
                         "Tail",
-                        (parameters, replies) -> {
+                        (caller, parameters, replies) -> {
                             while (replies.open()) {
                                 replies.more(Map.of("line", line));
                             }
@@ -359,7 +362,7 @@ class HttpStreamsTest {
         start(
                 Map.of(
                         "Tail",
-                        (parameters, replies) -> {
+                        (caller, parameters, replies) -> {
                             replies.more(Map.of("line", "now"));
                             try {
                                 Thread.sleep(1_500);
@@ -392,7 +395,7 @@ class HttpStreamsTest {
         start(
                 Map.of(
                         "Tail",
-                        (parameters, replies) -> {
+                        (caller, parameters, replies) -> {
                             try {
                                 Thread.sleep(1_500);
                             } catch (InterruptedException ex) {
@@ -448,7 +451,7 @@ class HttpStreamsTest {
     }
 
     private static VarlinkServer.Method endless(CountDownLatch gone) {
-        return (parameters, replies) -> {
+        return (caller, parameters, replies) -> {
             replies.more(Map.of("tasks", List.of()));
             while (replies.open()) {
                 try {

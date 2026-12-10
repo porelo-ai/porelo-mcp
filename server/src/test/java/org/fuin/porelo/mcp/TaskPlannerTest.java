@@ -215,7 +215,7 @@ class TaskPlannerTest {
     @Test
     void aSigningRefusalIsAJsonRpcErrorNamingItAndNothingReachesThePlanner() throws Exception {
         VarlinkServer.Method uncertified =
-                (parameters, replies) -> {
+                (caller, parameters, replies) -> {
                     throw new VarlinkException("org.fuin.porelo.Tasks1.TaskUncertified", Map.of());
                 };
         McpSession session = session(Map.of("SignFor", uncertified));
@@ -238,7 +238,7 @@ class TaskPlannerTest {
     void anUncertifiedTaskSeesOneStatusToolNamingTheRefusalItsParametersAndItsDescription()
             throws Exception {
         VarlinkServer.Method uncertified =
-                (parameters, replies) -> {
+                (caller, parameters, replies) -> {
                     throw new VarlinkException(
                             "org.fuin.porelo.Tasks1.TaskUncertified",
                             Map.of("reason", "marker vault locked"));
@@ -297,7 +297,7 @@ class TaskPlannerTest {
     void aTaskWhoseProjectListsAnotherServiceSeesTheStatusToolNamingServiceNotSigned()
             throws Exception {
         VarlinkServer.Method ledgerOnly =
-                (parameters, replies) -> {
+                (caller, parameters, replies) -> {
                     if (!"ledger".equals(parameters.get("service"))) {
                         throw new VarlinkException(
                                 "org.fuin.porelo.Tasks1.ServiceNotSigned",

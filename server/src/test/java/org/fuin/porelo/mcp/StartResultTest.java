@@ -96,7 +96,7 @@ class StartResultTest {
     void aStreamedStartEndsWithTheAnswerAsItsText() throws Exception {
         Map<String, Object> last = reply("done: 3 commits", "ANSWER", null);
         VarlinkServer.Method start =
-                (parameters, replies) -> {
+                (caller, parameters, replies) -> {
                     if (replies.streaming()) {
                         replies.more(Map.of("runLine", "{\"type\":\"assistant\"}"));
                     }
@@ -141,7 +141,7 @@ class StartResultTest {
     }
 
     private StandInDaemon standIn(Map<String, Object> reply) throws Exception {
-        VarlinkServer.Method start = (parameters, replies) -> replies.last(reply);
+        VarlinkServer.Method start = (caller, parameters, replies) -> replies.last(reply);
         return new StandInDaemon(directory, StandInDaemon.tasks1(), Map.of("Start", start));
     }
 

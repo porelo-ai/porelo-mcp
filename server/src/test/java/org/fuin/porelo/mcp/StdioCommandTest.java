@@ -63,7 +63,7 @@ class StdioCommandTest {
     void anMcpClientOverPipesListsAndCallsAndSeesNothingButJsonRpcOnStandardOutput()
             throws Exception {
         VarlinkServer.Method list =
-                (parameters, replies) ->
+                (caller, parameters, replies) ->
                         replies.last(Map.of("tasks", List.of(), "unrecognized", List.of()));
         try (var daemon =
                 standIn(
@@ -120,7 +120,7 @@ class StdioCommandTest {
     @Test
     void aClientOfTwoThousandTwentySixDiscoversAndCallsWithoutAHandshake() throws Exception {
         VarlinkServer.Method list =
-                (parameters, replies) ->
+                (caller, parameters, replies) ->
                         replies.last(Map.of("tasks", List.of(), "unrecognized", List.of()));
         Map<String, Object> meta =
                 Map.of(
@@ -198,7 +198,7 @@ class StdioCommandTest {
     @Test
     void aRefusedMcpMethodsIsShownWithItsParameters() throws Exception {
         VarlinkServer.Method refusing =
-                (parameters, replies) -> {
+                (caller, parameters, replies) -> {
                     throw new org.fuin.porelo.wire.varlink.VarlinkException(
                             "org.fuin.porelo.Tasks1.SomeRefusal", Map.of("detail", "marker why"));
                 };
@@ -221,7 +221,7 @@ class StdioCommandTest {
     @Test
     void aStartUpQuestionTheDaemonNeverAnswersEndsTheStartAfterItsBound() throws Exception {
         VarlinkServer.Method silent =
-                (parameters, replies) -> {
+                (caller, parameters, replies) -> {
                     while (replies.open()) {
                         try {
                             Thread.sleep(20);
@@ -292,7 +292,8 @@ class StdioCommandTest {
     // refused here before the daemon sees it.
     @Test
     void aHandInPartOfTwoMebibytesReachesTheDaemon() throws Exception {
-        VarlinkServer.Method handIn = (parameters, replies) -> replies.last(Map.of("received", 0));
+        VarlinkServer.Method handIn =
+                (caller, parameters, replies) -> replies.last(Map.of("received", 0));
         try (var daemon =
                 standIn(
                         StandInDaemon.tasks1Meant("HandIn"),
@@ -327,7 +328,7 @@ class StdioCommandTest {
         for (Map<String, Object> each : broken) {
             Path place = java.nio.file.Files.createTempDirectory(directory, "broken");
             Map<String, VarlinkServer.Method> methods =
-                    Map.of("McpMethods", (parameters, replies) -> replies.last(each));
+                    Map.of("McpMethods", (caller, parameters, replies) -> replies.last(each));
             try (var daemon = new StandInDaemon(place, StandInDaemon.tasks1(), methods)) {
                 Ran ran = run(daemon, request(1, "tools/list", Map.of()));
 
@@ -353,7 +354,7 @@ class StdioCommandTest {
             String description, Map<String, Object> sets, Map<String, VarlinkServer.Method> more)
             throws IOException {
         Map<String, VarlinkServer.Method> methods = new java.util.HashMap<>(more);
-        methods.put("McpMethods", (parameters, replies) -> replies.last(sets));
+        methods.put("McpMethods", (caller, parameters, replies) -> replies.last(sets));
         return new StandInDaemon(directory, description, methods);
     }
 

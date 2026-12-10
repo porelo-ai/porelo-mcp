@@ -49,7 +49,7 @@ class StreamsTest {
         BlockingQueue<Boolean> seen = new LinkedBlockingQueue<>();
         List<Map<String, Object>> asked = new java.util.concurrent.CopyOnWriteArrayList<>();
         VarlinkServer.Method tail =
-                (parameters, replies) -> {
+                (caller, parameters, replies) -> {
                     asked.add(parameters);
                     if (!replies.streaming()) {
                         replies.last(Map.of("line", "once"));
@@ -150,7 +150,7 @@ class StreamsTest {
     void whenStandardOutputFailsEveryStreamEnds() throws Exception {
         CountDownLatch gone = new CountDownLatch(1);
         VarlinkServer.Method tail =
-                (parameters, replies) -> {
+                (caller, parameters, replies) -> {
                     while (replies.open()) {
                         replies.more(Map.of("line", "more"));
                         try {
@@ -180,7 +180,7 @@ class StreamsTest {
     }
 
     private static VarlinkServer.Method endless(CountDownLatch gone) {
-        return (parameters, replies) -> {
+        return (caller, parameters, replies) -> {
             replies.more(Map.of("tasks", List.of()));
             while (replies.open()) {
                 try {
@@ -212,7 +212,7 @@ class StreamsTest {
             throws Exception {
         CountDownLatch gone = new CountDownLatch(1);
         VarlinkServer.Method watch =
-                (parameters, replies) -> {
+                (caller, parameters, replies) -> {
                     replies.more(Map.of("tasks", List.of()));
                     // Endless, as Watch is: it sends only on a change, and asks between its
                     // waits whether the client is still there.
@@ -261,7 +261,7 @@ class StreamsTest {
         CountDownLatch working = new CountDownLatch(1);
         CountDownLatch gone = new CountDownLatch(1);
         VarlinkServer.Method works =
-                (parameters, replies) -> {
+                (caller, parameters, replies) -> {
                     working.countDown();
                     while (replies.open()) {
                         try {
@@ -343,7 +343,7 @@ class StreamsTest {
         Map<String, VarlinkServer.Method> methods = new java.util.HashMap<>(more);
         methods.put(
                 "McpMethods",
-                (parameters, replies) -> replies.last(StdioCommandTest.never(List.of())));
+                (caller, parameters, replies) -> replies.last(StdioCommandTest.never(List.of())));
         return new StandInDaemon(directory, StandInDaemon.tasks1Meant("Tail", "Watch"), methods);
     }
 

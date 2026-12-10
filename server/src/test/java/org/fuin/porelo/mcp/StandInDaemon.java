@@ -163,9 +163,9 @@ final class StandInDaemon implements AutoCloseable {
             final VarlinkServer.Method handler = method.getValue();
             server.method(
                     name,
-                    (parameters, replies) -> {
+                    (caller, parameters, replies) -> {
                         calls.add(Map.entry("org.fuin.porelo.Tasks1." + name, parameters));
-                        handler.call(parameters, replies);
+                        handler.call(caller, parameters, replies);
                     });
         }
         thread = new Thread(server, "stand-in daemon");

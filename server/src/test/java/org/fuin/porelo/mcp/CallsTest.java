@@ -26,7 +26,7 @@ class CallsTest {
     @Test
     void aRefusalOfTheDaemonReachesTheAgentWithItsNameAndParametersUnchanged() throws Exception {
         VarlinkServer.Method refuse =
-                (parameters, replies) -> {
+                (caller, parameters, replies) -> {
                     throw new VarlinkException(
                             "org.fuin.porelo.Tasks1.EarlierWorkWaits",
                             Map.of("task", "t-1", "commit", "abc123", "subject", "Fix the gate"));
@@ -160,7 +160,7 @@ class CallsTest {
     void wholeNumbersOfAReplyAndARefusalReachTheAgentWrittenAsTheDaemonWroteThem()
             throws Exception {
         VarlinkServer.Method reply =
-                (parameters, replies) ->
+                (caller, parameters, replies) ->
                         replies.last(
                                 Map.of(
                                         "count",
@@ -172,7 +172,7 @@ class CallsTest {
                                         "bytes",
                                         9007199254740993L));
         VarlinkServer.Method refuse =
-                (parameters, replies) -> {
+                (caller, parameters, replies) -> {
                     throw new VarlinkException(
                             "org.fuin.porelo.Tasks1.TooLarge",
                             Map.of("limit", 67108864L, "bytes", 9007199254740993L));
@@ -206,7 +206,7 @@ class CallsTest {
         final java.time.Duration works =
                 org.fuin.porelo.wire.varlink.VarlinkClient.DEFAULT_DEADLINE.plusSeconds(3);
         VarlinkServer.Method start =
-                (parameters, replies) -> {
+                (caller, parameters, replies) -> {
                     try {
                         Thread.sleep(works);
                     } catch (InterruptedException ex) {
