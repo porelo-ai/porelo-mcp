@@ -6,6 +6,7 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+import org.fuin.porelo.wire.varlink.Allowed;
 import org.fuin.porelo.wire.varlink.VarlinkServer;
 
 /** A daemon for the tests: a real Varlink server on a Unix socket, serving a given description. */
@@ -161,8 +162,11 @@ final class StandInDaemon implements AutoCloseable {
         for (Map.Entry<String, VarlinkServer.Method> method : methods.entrySet()) {
             final String name = method.getKey();
             final VarlinkServer.Method handler = method.getValue();
+            // porelo-mcp runs under the account that owns the stand-in's socket, so every caller
+            // here is its owner, whether the test plays the person's socket or a task's.
             server.method(
                     name,
+                    Allowed.OWNER,
                     (caller, parameters, replies) -> {
                         calls.add(Map.entry("org.fuin.porelo.Tasks1." + name, parameters));
                         handler.call(caller, parameters, replies);
