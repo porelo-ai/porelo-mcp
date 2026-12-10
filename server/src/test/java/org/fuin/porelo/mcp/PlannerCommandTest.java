@@ -86,6 +86,76 @@ class PlannerCommandTest {
         }
     }
 
+    // Harm: the person's agent cannot read the plan or its events, sets the plan's inputs or ends
+    // it, which only the person may, or reads a log gone past its oldest revision as no events.
+    @Test
+    void anAgentReadsThePlanAndItsEventsButNeitherSetsItsInputsNorEndsIt() throws Exception {
+        try (StandInPlanner planner = new StandInPlanner(parent)) {
+            planner.openApi = description();
+            final Path runtime = planner.runtime();
+            final String head = PlannerDaemonTest.answer("get-plan-placements.json");
+            planner.body = head;
+            final Ran read =
+                    run(
+                            runtime,
+                            request(1, "tools/list", Map.of()),
+                            request(
+                                    2,
+                                    "tools/call",
+                                    Map.of(
+                                            "name",
+                                            "getPlan",
+                                            "arguments",
+                                            Map.of("project", "p", "placements", true))));
+            final String page = PlannerDaemonTest.answer("get-plan-events-page.json");
+            planner.body = page;
+            final Ran paged = run(runtime, request(3, "tools/call", events(1)));
+            final String gone = PlannerDaemonTest.answer("revision-gone.json");
+            planner.status = 410;
+            planner.body = gone;
+            final Ran refused = run(runtime, request(4, "tools/call", events(1)));
+
+            assertThat(StdioCommandTest.toolNames(read.answers.get(0)))
+                    .as(
+                            "the plan's reads are tools, what only the person may do is none: %s",
+                            read.err)
+                    .contains("getPlan", "getPlanEvents", "queryModel")
+                    .doesNotContain("setPlanInputs", "endPlan");
+            assertThat(result(read.answers.get(1)).get("structuredContent"))
+                    .as("the plan's head with its placements, as the planner answered it")
+                    .isEqualTo(Json.parseDecimals(head));
+            assertThat(result(paged.answers.get(0)).get("structuredContent"))
+                    .as("a page of events naming the revision its next page starts at")
+                    .isEqualTo(Json.parseDecimals(page))
+                    .satisfies(
+                            content ->
+                                    assertThat(((Map<?, ?>) content).containsKey("next")).isTrue());
+            assertThat(planner.seen)
+                    .as("each read went to its path on the person's socket, its query as given")
+                    .anyMatch(
+                            line ->
+                                    line.startsWith(
+                                            "planner GET /projects/p/plan?placements=true "))
+                    .anyMatch(
+                            line -> line.startsWith("planner GET /projects/p/plan/events?since=1 "))
+                    .noneMatch(line -> line.startsWith("tasks "));
+            assertThat(result(refused.answers.get(0)).get("isError"))
+                    .as("a revision no longer kept is a tool error, never an empty page")
+                    .isEqualTo(true);
+            assertThat(result(refused.answers.get(0)).get("structuredContent"))
+                    .as("named RevisionGone, with the status and the body naming the oldest kept")
+                    .isEqualTo(
+                            Json.parseDecimals(
+                                    "{\"error\":\"RevisionGone\",\"parameters\":{\"status\":410,\"body\":"
+                                            + gone
+                                            + "}}"));
+        }
+    }
+
+    private static Map<String, Object> events(int since) {
+        return Map.of("name", "getPlanEvents", "arguments", Map.of("project", "p", "since", since));
+    }
+
     // Harm: an agent told a timeout or a bare failure while the Porelo-Vault is locked retries
     // blind or gives up instead of waiting for the person's unlock.
     @Test
@@ -235,7 +305,7 @@ class PlannerCommandTest {
                 }
             }
         }
-        assertThat(meant).as("the fixture marks operations for agents").hasSize(33);
+        assertThat(meant).as("the fixture marks operations for agents").hasSize(35);
         return meant;
     }
 

@@ -1,0 +1,1 @@
+{"type":"urn:porelo-planner:RevisionGone","title":"RevisionGone","status":410,"detail":"The plan's log no longer keeps revision 1; the oldest kept is 42.","parameters":{"project":"porelo-project","oldest":42}}

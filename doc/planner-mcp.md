@@ -274,6 +274,92 @@ The planner reports the new issue is not assigned to a story yet:
 }
 ```
 
+## You want your agent to read the plan its work runs under
+
+The plan is the planner's own object over a project's running work: its bounds, its stories with their baselines and
+forecast ends, the placements of their groups and every change as an event. An agent reads all of it; setting the
+plan's inputs and ending it stay yours, in the Porelo window, and are no tools. You ask your agent: "Show me the plan
+of project `example`, where the work in repository `app` is placed, and what changed since revision 1."
+
+The agent calls `getPlan` for the plan's head:
+
+```json
+{
+  "project": "example"
+}
+```
+
+The planner answers the running plan, or the last one ended until the next one starts:
+
+```json
+{
+  "id": "plan-20261210-1",
+  "state": "RUNNING",
+  "revision": 7,
+  "bounds": { "end": "2026-12-11T06:28:00Z", "tokens": 600000000 },
+  "held": [],
+  "stories": [
+    {
+      "story": "ST1",
+      "baseline": { "at": "2026-12-10T18:28:00Z", "end": "2026-12-11T00:30:00Z" },
+      "endByEstimates": "2026-12-11T00:10:00Z",
+      "milestones": ["JOINED", "TASK_STARTED"]
+    }
+  ]
+}
+```
+
+With `"placements": true` the answer also lists each group's lane, order and reason. A project without a plan is
+the planner's refusal `NoPlan` with status 404.
+
+To pick out placements, the agent asks the planner's model with `queryModel` over the view `placements`; the views
+`plan` and `planEvents` hold the head and the events. `SHOW COLUMNS FROM placements` names a view's columns, which
+differ from the fields of `getPlan` where those are words of the query language, such as `groupId` and `position`:
+
+```json
+{
+  "project": "example",
+  "body": {
+    "text": "SELECT groupId, lane, position, reason FROM placements WHERE lane = 'app' ORDER BY position"
+  }
+}
+```
+
+The agent reads the events with `getPlanEvents`, from the revision it names:
+
+```json
+{
+  "project": "example",
+  "since": 1
+}
+```
+
+Each event names its revision, time, maker, reason with code and text, subject and change. A page that is not the
+last names `next`, the revision the agent passes as `since` for the following page; the last page has no `next`:
+
+```json
+{
+  "events": [
+    {
+      "revision": 1,
+      "at": "2026-12-10T18:28:00Z",
+      "kind": "PLAN_STARTED",
+      "maker": { "kind": "PERSON" },
+      "reason": { "code": "STARTED_BY_PERSON", "text": "The person started work on a story." },
+      "subject": "plan-20261210-1",
+      "change": { "story": "ST1" }
+    }
+  ],
+  "next": 2
+}
+```
+
+A revision the planner no longer keeps is never an empty page: it is the planner's refusal `RevisionGone` with status
+410, whose body names the oldest revision kept in `parameters.oldest`, and the agent reads on from there.
+
+An agent in a Porelo task reads the plan the same way through its task socket, without naming the project: its
+calls go to its own task's project.
+
 ## Its tools
 
 Every planner operation marked for agents becomes a tool named by its operation id, with path and query parameters at
@@ -312,3 +398,6 @@ In detail: [The person's planner's operations](binding.md#the-persons-planners-o
 | `moveIssues` | Move multiple issues to target states, saving every move the rules allow. |
 | `applyBoardChange` | Create new issues and update existing ones in one batch call. |
 | `setFieldsOfMany` | Update priority, size, and story across multiple issues and stories at once. |
+| `queryModel` | Ask the planner's model a question over its views, the plan's among them. |
+| `getPlan` | Read the project's plan: bounds, stories with baselines and forecast ends, and optionally placements. |
+| `getPlanEvents` | Read the plan's events from a revision on, page by page. |
