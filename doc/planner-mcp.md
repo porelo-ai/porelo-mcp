@@ -206,22 +206,41 @@ The agent then calls `moveIssues` to move the issue to `Analyzed`:
 }
 ```
 
-The planner saves the move and returns the outcome for each issue in the batch:
+The planner judges the move by the rules at once and queues it, without waiting for the tracker. It answers each
+issue's state, `QUEUED`, `UNCHANGED` when it stood there already, or `REFUSED` with the refusal, and the id of the
+queued save, which is absent when nothing was queued:
 
 ```json
 {
-  "revision": "rev-15",
-  "results": [
+  "save": "3f2b8c1e-9a4d-4e6f-b1c2-7d8e9f0a1b2c",
+  "items": [
     {
-      "item": "EX1",
-      "outcome": "SAVED",
-      "state": "Analyzed",
-      "version": "e7f6c011776e8db7cd330b54174fd76f7d0216b6"
+      "id": "EX1",
+      "state": "QUEUED"
     }
-  ],
-  "versions": {
-    "EX1": "e7f6c011776e8db7cd330b54174fd76f7d0216b6"
-  }
+  ]
+}
+```
+
+The move is queued, not yet saved. To learn how it ended, the agent calls `getSave` with that id:
+
+```json
+{
+  "project": "example",
+  "save": "3f2b8c1e-9a4d-4e6f-b1c2-7d8e9f0a1b2c"
+}
+```
+
+While the save waits or is being written, the planner answers `QUEUED` or `SAVING`, and the agent asks again later.
+Once the save is written, it answers `SAVED` with the revision it left; a save that was held answers `HELD` with the
+reason:
+
+```json
+{
+  "id": "3f2b8c1e-9a4d-4e6f-b1c2-7d8e9f0a1b2c",
+  "state": "SAVED",
+  "revision": "rev-15",
+  "items": ["EX1"]
 }
 ```
 
@@ -284,9 +303,9 @@ The planner reports the new issue is not assigned to a story yet:
 ## You want your agent to read the plan its work runs under
 
 The plan is the planner's own object over a project's running work: its bounds, its stories with their baselines and
-forecast ends, the placements of their groups and every change as an event. An agent reads all of it; setting the
+forecast ends, the placements of their issues and every change as an event. An agent reads all of it; setting the
 plan's inputs and ending it stay yours, in the Porelo window, and are no tools. You ask your agent: "Show me the plan
-of project `example`, where the work in repository `app` is placed, and what changed since revision 1."
+of project `example`, where the work of the agent `Core` is placed, and what changed since revision 1."
 
 The agent calls `getPlan` for the plan's head:
 
@@ -316,8 +335,9 @@ The planner answers the running plan, or the last one ended until the next one s
 }
 ```
 
-With `"placements": true` the answer also lists each group's lane, order and reason. A project without a plan is
-the planner's refusal `NoPlan` with status 404.
+With `"placements": true` the answer also places each issue as `<story>:<issue>`, a sub-issue's step as
+`<story>:<issue>:<sub-issue>`, each in its lane, the agent that builds it, with its order and reason. A project
+without a plan is the planner's refusal `NoPlan` with status 404.
 
 To pick out placements, the agent asks the planner's model with `queryModel` over the view `placements`; the views
 `plan` and `planEvents` hold the head and the events. `SHOW COLUMNS FROM placements` names a view's columns, which
@@ -327,7 +347,7 @@ differ from the fields of `getPlan` where those are words of the query language,
 {
   "project": "example",
   "body": {
-    "text": "SELECT groupId, lane, position, reason FROM placements WHERE lane = 'app' ORDER BY position"
+    "text": "SELECT groupId, lane, position, reasonCode FROM placements WHERE lane = 'Core' ORDER BY position"
   }
 }
 ```
@@ -405,9 +425,11 @@ In detail: [The person's planner's operations](binding.md#the-persons-planners-o
 | `getIssueParts` | Read one issue with its text split into editable parts. |
 | `listBreaches` | List current breaches of the board's story rules. |
 | `searchItems` | Find stories and issues whose title or text contains all given words. |
-| `moveIssues` | Move multiple issues to target states, saving every move the rules allow. |
+| `moveIssues` | Move multiple issues to target states, queuing every move the rules allow. |
+| `getSave` | Read whether a queued save was saved, with its revision, or held, and why. |
 | `applyBoardChange` | Create new issues and update existing ones in one batch call. |
 | `setFieldsOfMany` | Update priority, size, and story across multiple issues and stories at once. |
 | `queryModel` | Ask the planner's model a question over its views, the plan's among them. |
 | `getPlan` | Read the project's plan: bounds, stories with baselines and forecast ends, and optionally placements. |
 | `getPlanEvents` | Read the plan's events from a revision on, page by page. |
+| `previewPlan` | Preview the running plan under given inputs, which writes nothing. |

@@ -342,7 +342,7 @@ class PlannerCommandTest {
                 }
             }
         }
-        assertThat(meant).as("the fixture marks operations for agents").hasSize(35);
+        assertThat(meant).as("the fixture marks operations for agents").hasSize(37);
         return meant;
     }
 

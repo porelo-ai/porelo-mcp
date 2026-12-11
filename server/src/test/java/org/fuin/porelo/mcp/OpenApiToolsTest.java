@@ -31,7 +31,7 @@ class OpenApiToolsTest {
                 }
             }
         }
-        assertThat(allowed).as("the real description's allowed reference set").hasSize(35);
+        assertThat(allowed).as("the real description's allowed reference set").hasSize(37);
         OpenApiTools.Description described = OpenApiTools.of(Json.write(fixture));
         McpSession session = new McpSession(described.tools(), (method, args) -> Map.of(), "0");
         Map<String, Object> reply =
@@ -69,7 +69,7 @@ class OpenApiToolsTest {
         assertThat(OpenApiTools.of(Json.write(fixture)).tools())
                 .as("a future marked operation")
                 .extracting(Tool::name)
-                .hasSize(36)
+                .hasSize(38)
                 .contains("future");
     }
 
@@ -83,9 +83,9 @@ class OpenApiToolsTest {
         OpenApiTools.Description fixed = OpenApiTools.of(Json.write(fixture)).fixing("project");
 
         assertThat(fixed.tools())
-                .as("the fixture's 35 operations, each under /projects/{project}, not /future")
+                .as("the fixture's 37 operations, each under /projects/{project}, not /future")
                 .extracting(Tool::name)
-                .hasSize(35)
+                .hasSize(37)
                 .doesNotContain("future");
         assertThat(fixed.tools())
                 .as("no input names the project")
@@ -231,6 +231,36 @@ class OpenApiToolsTest {
         assertThat(object(output.get("properties")))
                 .as("a story or an issue, as getStory or getIssue answer it")
                 .containsKeys("revision", "story", "issue");
+    }
+
+    // Harm: an agent cannot learn how its queued moves ended, or its client checks a move's answer
+    // or a save's state against another shape than the planner answers.
+    @Test
+    void aQueuedMoveAnswersItsSaveWhichGetSaveReads() throws Exception {
+        Map<String, Tool> tools = tools();
+        Tool move = tools.get("moveIssues");
+        Map<String, Object> moved = resolve(move.outputSchema(), move.outputSchema());
+        assertThat(object(moved.get("properties")))
+                .as("moveIssues answers the queued save and each issue's state")
+                .containsOnlyKeys("save", "items");
+        assertThat(list(moved.get("required")))
+                .as("the save is absent when nothing was queued")
+                .containsExactly("items");
+        Tool save = tools.get("getSave");
+        assertThat(save).as("getSave is marked for agents").isNotNull();
+        assertThat(object(save.inputSchema().get("properties")))
+                .as("the project and the save, no body")
+                .containsOnlyKeys("project", "save");
+        assertThat(list(save.inputSchema().get("required")))
+                .as("both path parameters are required")
+                .containsExactlyInAnyOrder("project", "save");
+        Map<String, Object> state = resolve(save.outputSchema(), save.outputSchema());
+        assertThat(list(state.get("required")))
+                .as("a save's id, state and items are always answered")
+                .containsExactlyInAnyOrder("id", "state", "items");
+        assertThat(object(state.get("properties")))
+                .as("the revision once saved, the reason once held")
+                .containsOnlyKeys("id", "state", "revision", "reason", "items");
     }
 
     // Harm: an agent's client refuses a story's id in a move before the planner can judge it.

@@ -423,14 +423,14 @@ class PlannerDaemonTest {
         return object(object(body).get("seen")).keySet().iterator().next();
     }
 
-    // Harm: a move batch with a story beside an issue reaches the planner altered, or its per-item
-    // answer, a story's SAVED or REFUSED among them, reaches the agent changed.
+    // Harm: a move batch with a story beside an issue reaches the planner altered, or its queued
+    // answer, a story's QUEUED or REFUSED and the save's id among them, reaches the agent changed.
     @ParameterizedTest
     @ValueSource(strings = {"move-story-beside-issue", "move-story-through-refused"})
     void aStorysMoveAndItsPerItemAnswerPassThroughUnchanged(String exchange) throws Exception {
         FakePlanner planner = new FakePlanner();
         String answer = answer(exchange + ".json");
-        planner.answer = new Planner.Answer(200, "application/json", answer, null);
+        planner.answer = new Planner.Answer(202, "application/json", answer, null);
         Object body = Json.parseDecimals(answer(exchange + ".request.json"));
         Map<String, Object> reply =
                 real(planner).call("moveIssues", Map.of("project", "sample", "body", body));
@@ -441,6 +441,59 @@ class PlannerDaemonTest {
         assertThat(reply)
                 .as("the per-item answer as the planner gave it")
                 .isEqualTo(Json.parseDecimals(answer));
+    }
+
+    // Harm: an agent told its queued moves were saved when they were held, or not told why.
+    @ParameterizedTest
+    @ValueSource(strings = {"get-save-saved", "get-save-held"})
+    void aSavesStateIsReadWithoutABodyAndComesBackUnchanged(String exchange) throws Exception {
+        FakePlanner planner = new FakePlanner();
+        String answer = answer(exchange + ".json");
+        planner.answer = new Planner.Answer(200, "application/json", answer, null);
+        String save = (String) object(Json.parseDecimals(answer)).get("id");
+        Map<String, Object> reply =
+                real(planner).call("getSave", Map.of("project", "sample", "save", save));
+        assertThat(planner.requests)
+                .as("the real save read's REST request")
+                .containsExactly(
+                        new Planner.Request("GET", "/projects/sample/saves/" + save, null));
+        assertThat(reply)
+                .as("the save's state as the planner answered it")
+                .isEqualTo(Json.parseDecimals(answer));
+    }
+
+    // Harm: an agent asking for a save no longer kept is told something else, and waits for it.
+    @Test
+    void aSaveNoLongerKeptReachesTheAgentAsNoSuchSave() throws Exception {
+        FakePlanner planner = new FakePlanner();
+        String problem = answer("no-such-save.json");
+        planner.answer = new Planner.Answer(404, "application/problem+json", problem, null);
+        assertThatThrownBy(
+                        () ->
+                                real(planner)
+                                        .call(
+                                                "getSave",
+                                                Map.of(
+                                                        "project",
+                                                        "sample",
+                                                        "save",
+                                                        "00000000-0000-4000-8000-0000000000ff")))
+                .as("the planner's refusal, unchanged")
+                .isInstanceOfSatisfying(
+                        VarlinkException.class,
+                        error -> {
+                            assertThat(error.getErrorName())
+                                    .as("the refusal's name")
+                                    .isEqualTo("NoSuchSave");
+                            assertThat(error.getParameters())
+                                    .as("its status and every parameter")
+                                    .isEqualTo(
+                                            Map.of(
+                                                    "status",
+                                                    404,
+                                                    "body",
+                                                    Json.parseDecimals(problem)));
+                        });
     }
 
     // Harm: reading one item anew sends a body, addresses another item, or loses its answer.
