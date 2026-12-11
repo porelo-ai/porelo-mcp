@@ -180,6 +180,36 @@ class OpenApiToolsTest {
                 .isEqualTo(List.of("string", "null"));
     }
 
+    // Harm: an agent's client refuses windows or macos before the planner sees them, or lets a
+    // tenth label through that the planner then refuses.
+    @ParameterizedTest
+    @ValueSource(strings = {"setIssueText", "setStoryText", "createIssue"})
+    void aWriteOffersTheSevenTopicLabelsAndTheTwoPlatformLabels(String tool) throws Exception {
+        Map<String, Object> input = tools().get(tool).inputSchema();
+        Map<String, Object> request =
+                resolve(input, object(object(input.get("properties")).get("body")));
+        Map<String, Object> labels = member(input, request, "labels");
+        if (labels.get("allOf") instanceof List<?> all && all.size() == 1) {
+            labels = resolve(input, object(all.get(0)));
+        }
+        assertThat(labels.get("type")).as("%s takes its labels as a list", tool).isEqualTo("array");
+        assertThat(((Number) labels.get("maxItems")).longValue())
+                .as("%s takes at most nine labels", tool)
+                .isEqualTo(9L);
+        assertThat(list(resolve(input, object(labels.get("items"))).get("enum")))
+                .as("the labels %s offers", tool)
+                .containsExactlyInAnyOrder(
+                        "documentation",
+                        "security",
+                        "tests",
+                        "build",
+                        "dependencies",
+                        "performance",
+                        "usability",
+                        "windows",
+                        "macos");
+    }
+
     // Harm: an agent cannot read one item anew without refreshing the whole project, or the call
     // takes a body the planner refuses, or its answer fails the client's check.
     @Test

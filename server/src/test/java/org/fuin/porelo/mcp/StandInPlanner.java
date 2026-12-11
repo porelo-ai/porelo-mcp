@@ -41,6 +41,11 @@ final class StandInPlanner implements AutoCloseable {
 
     private static final int MOST_HEAD = 64 * 1024;
 
+    /** An issue's text write that sets a topic label and a platform label. */
+    static final String LABELLED =
+            "{\"labels\":[\"tests\",\"windows\"],"
+                    + "\"seen\":{\"issue-a\":\"22f8c4760d180eaf1435779952d963d3f67b99cd6525f80a6fd00542d987b746\"}}";
+
     private final SecureRandom random = new SecureRandom();
 
     private final Path runtime;
@@ -54,6 +59,11 @@ final class StandInPlanner implements AutoCloseable {
      * headers and body.
      */
     final List<String> seen = Collections.synchronizedList(new ArrayList<>());
+
+    /**
+     * Every request's body as it came, by its socket, method and target as {@link #seen} starts.
+     */
+    final List<Map.Entry<String, String>> bodies = Collections.synchronizedList(new ArrayList<>());
 
     /** Whether it sends the head of its answer and then stops sending. */
     volatile boolean stalls;
@@ -117,6 +127,26 @@ final class StandInPlanner implements AutoCloseable {
         run = fresh;
     }
 
+    /**
+     * The body of the one request that came as the given socket, method and target, such as {@code
+     * tasks PUT /projects/p/issues/i/text}; fails unless exactly one came so.
+     */
+    String bodyOf(String request) {
+        final List<String> matching;
+        synchronized (bodies) {
+            matching =
+                    bodies.stream()
+                            .filter(each -> each.getKey().equals(request))
+                            .map(Map.Entry::getValue)
+                            .toList();
+        }
+        if (matching.size() != 1) {
+            throw new AssertionError(
+                    "one request " + request + " expected, " + matching.size() + " came");
+        }
+        return matching.get(0);
+    }
+
     @Override
     public void close() {
         for (final ServerSocketChannel listener : listeners) {
@@ -176,6 +206,10 @@ final class StandInPlanner implements AutoCloseable {
                             + request.headers
                             + " "
                             + new String(request.body, StandardCharsets.UTF_8));
+            bodies.add(
+                    Map.entry(
+                            (tasks ? "tasks " : "planner ") + request.method + " " + request.target,
+                            new String(request.body, StandardCharsets.UTF_8)));
             if (request.target.equals("/run")) {
                 if (tasks && request.method.equals("GET")) {
                     answer(out, 200, "application/octet-stream", run.clone());

@@ -204,6 +204,43 @@ class PlannerCommandTest {
         }
     }
 
+    // Harm: a platform label an agent sets is dropped or changed before the planner sees it.
+    @Test
+    void anIssuesTopicAndPlatformLabelsReachThePlannerAsSent() throws Exception {
+        try (StandInPlanner planner = new StandInPlanner(parent)) {
+            planner.openApi = description();
+            planner.body = null;
+
+            final Ran ran =
+                    run(
+                            planner.runtime(),
+                            request(
+                                    1,
+                                    "tools/call",
+                                    Map.of(
+                                            "name",
+                                            "setIssueText",
+                                            "arguments",
+                                            Map.of(
+                                                    "project",
+                                                    "sample",
+                                                    "issue",
+                                                    "issue-a",
+                                                    "body",
+                                                    Json.parseDecimals(StandInPlanner.LABELLED)))));
+
+            assertThat(result(ran.answers.get(0)).get("isError"))
+                    .as("answered: %s", ran.err)
+                    .isEqualTo(false);
+            assertThat(
+                            Json.parseDecimals(
+                                    planner.bodyOf(
+                                            "planner PUT /projects/sample/issues/issue-a/text")))
+                    .as("the labels tests and windows as the agent sent them")
+                    .isEqualTo(Json.parseDecimals(StandInPlanner.LABELLED));
+        }
+    }
+
     // Harm: the planner's own answer reshaped by rules meant for the daemon's run results.
     @Test
     void aPlannerAnswerNamedResultIsShownWholeAsItCame() throws Exception {

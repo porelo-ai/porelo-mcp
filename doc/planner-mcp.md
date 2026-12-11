@@ -145,6 +145,13 @@ The agent writes its plan with `setIssueText`, passing the version it saw in `se
 }
 ```
 
+The same write sets the issue's labels in `labels`, as `setStoryText` does for a story and `createIssue` for a new
+issue. The planner offers nine: the seven topic labels `documentation`, `security`, `tests`, `build`,
+`dependencies`, `performance` and `usability`, and the two platform labels `windows` (WSL included) and `macos`.
+Without `labels` an edit leaves the labels as they are. With it, a label named is put on and one left out is taken
+off; a label the planner does not set stays as it is. Any other name is refused, as `LabelNotAllowed` on an edit
+and as `IssueNotAllowed` on a new issue, and so is a name given twice, as `EditNotAllowed` or `IssueNotAllowed`.
+
 The planner saves the edit and returns the new item version:
 
 ```json
@@ -378,7 +385,7 @@ In detail: [The person's planner's operations](binding.md#the-persons-planners-o
 | `getStory` | Read one story with its description and issues. |
 | `listStoryIssues` | List the issues belonging to one story. |
 | `setStoryIssues` | Replace and reorder a story's issue list. |
-| `setStoryText` | Update a story's title, text parts, and topic labels. |
+| `setStoryText` | Update a story's title, text parts, and topic and platform labels. |
 | `proposeStoryWork` | Propose tasks and defaults for a story without starting work. |
 | `getStoryWork` | Read the current work run and valid offers for a story. |
 | `getProjectWork` | Read the project's running work: its tasks and the items that ask the person. |
@@ -386,7 +393,7 @@ In detail: [The person's planner's operations](binding.md#the-persons-planners-o
 | `setWorker` | Set who works on an issue. |
 | `setIssueFields` | Update an issue's size, estimate, priority, and rank. |
 | `setBlockedBy` | Set the list of issues blocking an issue. |
-| `setIssueText` | Update an issue's title, named text parts, and topic labels. |
+| `setIssueText` | Update an issue's title, named text parts, and topic and platform labels. |
 | `comment` | Post a comment on an issue. |
 | `setPriority` | Set a story's priority. |
 | `previewCorrection` | Preview what a warning's correction would change without saving. |

@@ -132,6 +132,32 @@ class TaskPlannerTest {
                                         "tasks PUT /projects/walk357/stories/story-a/text "));
     }
 
+    // Harm: a platform label a task's agent sets is dropped or changed before the planner sees it.
+    @Test
+    void anIssuesTopicAndPlatformLabelsReachThePlannerAsTheTaskSentThem() throws Exception {
+        planner.body = null;
+        McpSession session = session(Map.of("SignFor", keys.signFor()));
+
+        Map<?, ?> answer =
+                result(
+                        session.handle(
+                                call(
+                                        1,
+                                        "setIssueText",
+                                        Map.of(
+                                                "issue",
+                                                "issue-a",
+                                                "body",
+                                                Json.parseDecimals(StandInPlanner.LABELLED)))));
+
+        assertThat(answer.get("isError")).as("answered: %s", answer).isEqualTo(false);
+        assertThat(
+                        Json.parseDecimals(
+                                planner.bodyOf("tasks PUT /projects/walk357/issues/issue-a/text")))
+                .as("the labels tests and windows as the task's agent sent them")
+                .isEqualTo(Json.parseDecimals(StandInPlanner.LABELLED));
+    }
+
     // Harm: an agent in a task cannot read the plan it works under or ask over its views, sets the
     // plan's inputs or ends it, which only the person may, or its question is changed on the way.
     @Test
