@@ -371,7 +371,9 @@ In detail: [The person's planner's operations](binding.md#the-persons-planners-o
 |---|---|
 | `getWorkflow` | Read the project's workflow states, phases, work rules, and board faults. |
 | `refreshProject` | Read the project's repositories now instead of waiting for the next poll. |
+| `refreshItem` | Read one issue, or one story with its issues, anew from the tracker. |
 | `listStories` | List a page of stories and their issues without descriptions. |
+| `listFinishedStories` | List the stories closed as completed after a given day. |
 | `createStory` | Create a story with new issues or from existing board issues. |
 | `getStory` | Read one story with its description and issues. |
 | `listStoryIssues` | List the issues belonging to one story. |
@@ -379,6 +381,7 @@ In detail: [The person's planner's operations](binding.md#the-persons-planners-o
 | `setStoryText` | Update a story's title, text parts, and topic labels. |
 | `proposeStoryWork` | Propose tasks and defaults for a story without starting work. |
 | `getStoryWork` | Read the current work run and valid offers for a story. |
+| `getProjectWork` | Read the project's running work: its tasks and the items that ask the person. |
 | `getIssue` | Read one issue with its text, sub-issues, and fields. |
 | `setWorker` | Set who works on an issue. |
 | `setIssueFields` | Update an issue's size, estimate, priority, and rank. |
