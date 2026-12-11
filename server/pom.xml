@@ -73,6 +73,15 @@
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-compiler-plugin</artifactId>
             </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <configuration>
+                    <systemPropertyVariables>
+                        <mcp.version>${deb.version}</mcp.version>
+                    </systemPropertyVariables>
+                </configuration>
+            </plugin>
         </plugins>
     </build>
     <profiles>
@@ -367,7 +376,7 @@
                         <configuration>
                             <systemPropertyVariables>
                                 <mcp.executable>${mcp.executable}</mcp.executable>
-                                <mcp.version>${project.version}</mcp.version>
+                                <mcp.version>${deb.version}</mcp.version>
                                 <mcp.glibc.floor>${mcp.glibc.floor}</mcp.glibc.floor>
                                 <mcp.zlib.floor>${mcp.zlib.floor}</mcp.zlib.floor>
                                 <mcp.java.floor>${java.floor}</mcp.java.floor>

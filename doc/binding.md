@@ -99,7 +99,8 @@ by `porelod` alone; `porelo-mcp` passes every answer and refusal on as it came.
 ## MCP versions
 
 `porelo-mcp` speaks both eras of MCP, over stdio and over a task's socket alike; each request is read by itself, so a
-client may use either.
+client may use either. In both, `serverInfo.version` is the version its packages carry, such as `0.1.0~snapshot.5`, so
+a client can tell which build it talks to.
 
 - **The first era**, with `initialize`: it answers with the version the client asks when that is `2025-11-25`,
   `2025-06-18` or `2025-03-26`, and with `2025-11-25` otherwise.
