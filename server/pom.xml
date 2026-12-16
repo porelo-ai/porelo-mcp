@@ -12,8 +12,9 @@
     <name>Porelo MCP Server</name>
     <description>Offers every method of the daemon's contract marked for agents as an MCP tool</description>
     <properties>
-        <!-- 0.5.1 on: Json.parseDecimals, so a number passes through exactly as it came. -->
-        <porelo-wire.version>0.5.1-SNAPSHOT</porelo-wire.version>
+        <!-- porelo-wire and porelo-wire-varlink, released together. 0.5.1 on: Json.parseDecimals, so a number passes
+             through exactly as it came. -->
+        <porelo.version>0.5.1-SNAPSHOT</porelo.version>
         <!-- The planner's sockets, HTTP over them and its task form, held by the planner alone. -->
         <porelo-planner-client.version>0.1.0-SNAPSHOT</porelo-planner-client.version>
         <!-- The version without -SNAPSHOT, as the packages name it; check-package-version holds both packages to the
@@ -38,7 +39,12 @@
         <dependency>
             <groupId>org.fuin.porelo</groupId>
             <artifactId>porelo-wire</artifactId>
-            <version>${porelo-wire.version}</version>
+            <version>${porelo.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>org.fuin.porelo</groupId>
+            <artifactId>porelo-wire-varlink</artifactId>
+            <version>${porelo.version}</version>
         </dependency>
         <dependency>
             <groupId>org.fuin.porelo</groupId>

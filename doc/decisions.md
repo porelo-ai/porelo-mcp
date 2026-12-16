@@ -21,7 +21,7 @@ images with the pinned GraalVM and `-march=x86-64`:
 | Native build | 31 s | 114 s |
 | Start to the first `initialize` answer, HTTP | 5-6 ms | 35-52 ms |
 | Start to the first `initialize` answer, stdio | 4-5 ms | 37 ms |
-| Libraries pulled in | none beyond `porelo-wire`, already needed for Varlink | 23 jars, 9.4 MB: Jackson 3, Reactor, a JSON Schema validator, YAML, Jetty, the servlet API |
+| Libraries pulled in | none beyond `porelo-wire` and `porelo-wire-varlink`, already needed for Varlink | 23 jars, 9.4 MB: Jackson 3, Reactor, a JSON Schema validator, YAML, Jetty, the servlet API |
 | Their licenses | `porelo-wire`: GPL-3.0-or-later in 0.5.0's pom | MIT (the SDK, SLF4J), Apache-2.0 (Jackson, Reactor, the validator, YAML, `itu`), MIT-0 (Reactive Streams), EPL-2.0 or Apache-2.0 (Jetty), EPL-2.0 or GPL-2.0 with the Classpath Exception (the servlet API) |
 | Reachability metadata | none | 26 KB, traced by the agent; one library's metadata uses an experimental option |
 | TCP sockets in the process while it serves | 0 | 0 |
@@ -63,8 +63,8 @@ images with the pinned GraalVM and `-march=x86-64`:
 - A number must travel exactly as it came: the JSON-RPC `id` back to the client, an `int` argument on to the daemon.
   `Json.parse` reads every number as a double and writes `2` back as `2.0`; `Json.parseDecimals`, from `porelo-wire`
   0.5.1 on, reads it as a `BigDecimal` and writes `2`. The layer reads with `parseDecimals`.
-- `porelo-wire`'s Varlink client reads the daemon's replies and refusals exactly too, so a number the daemon wrote,
-  67108864 or one beyond 2^53, reaches the agent with the same digits.
+- `porelo-wire-varlink`'s Varlink client reads the daemon's replies and refusals exactly too, so a number the daemon
+  wrote, 67108864 or one beyond 2^53, reaches the agent with the same digits.
 
 What would change the answer: a fault found in the HTTP reader that a bound does not settle; a need for request bodies
 in chunked encoding, for many sessions at once, or for server-to-client streams beyond what one process per task needs.

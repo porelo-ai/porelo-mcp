@@ -1,0 +1,2 @@
+title: Take the Varlink client from porelo-wire-varlink, which porelo split out of porelo-wire; JSON and the limits still come from porelo-wire.
+type: dependency_update

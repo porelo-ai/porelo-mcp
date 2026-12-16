@@ -40,7 +40,8 @@ class PackageRelationsTest {
     private static final Map<String, String> ALLOWED =
             Map.of(
                     "porelo-planner-client", "org.fuin.porelo.planner.client",
-                    "porelo-wire", "org.fuin.porelo.wire..");
+                    "porelo-wire", "org.fuin.porelo.wire",
+                    "porelo-wire-varlink", "org.fuin.porelo.wire.varlink");
 
     @Test
     void usesOnlyThePackagesOfWhatItsPomDeclares() {
