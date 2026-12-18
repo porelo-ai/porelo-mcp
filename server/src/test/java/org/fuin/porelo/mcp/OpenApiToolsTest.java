@@ -10,6 +10,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.regex.Pattern;
 import org.fuin.porelo.wire.Json;
 import org.junit.jupiter.api.Test;
@@ -31,7 +32,7 @@ class OpenApiToolsTest {
                 }
             }
         }
-        assertThat(allowed).as("the real description's allowed reference set").hasSize(40);
+        assertThat(allowed).as("the real description's allowed reference set").hasSize(43);
         OpenApiTools.Description described = OpenApiTools.of(Json.write(fixture));
         McpSession session = new McpSession(described.tools(), (method, args) -> Map.of(), "0");
         Map<String, Object> reply =
@@ -69,7 +70,7 @@ class OpenApiToolsTest {
         assertThat(OpenApiTools.of(Json.write(fixture)).tools())
                 .as("a future marked operation")
                 .extracting(Tool::name)
-                .hasSize(41)
+                .hasSize(44)
                 .contains("future");
     }
 
@@ -84,9 +85,9 @@ class OpenApiToolsTest {
 
         assertThat(fixed.tools())
                 .as(
-                        "the fixture's 39 operations under /projects/{project}, neither /plans nor /future")
+                        "the fixture's 42 operations under /projects/{project}, neither /plans nor /future")
                 .extracting(Tool::name)
-                .hasSize(39)
+                .hasSize(42)
                 .doesNotContain("future", "listPlans");
         assertThat(fixed.tools())
                 .as("no input names the project")
@@ -378,6 +379,69 @@ class OpenApiToolsTest {
                 .hasMessageContaining("x-mcp");
     }
 
+    // Harm: an agent cannot tell a tool that only touches issues from one that touches a plan.
+    @Test
+    void everyToolsDescriptionOpensWithTheGroupOfItsOperation() throws Exception {
+        Map<String, Object> fixture = fixture();
+        Map<String, String> groups = new LinkedHashMap<>();
+        for (Object path : object(fixture.get("paths")).values()) {
+            for (Object value : object(path).values()) {
+                if (value instanceof Map<?, ?> operation
+                        && Boolean.TRUE.equals(operation.get("x-mcp"))) {
+                    groups.put(
+                            (String) operation.get("operationId"),
+                            (String) ((List<?>) operation.get("tags")).getFirst());
+                }
+            }
+        }
+        assertThat(groups.values()).as("the real description's groups").contains("plan");
+        assertThat(Set.copyOf(groups.values())).as("more than one group").hasSizeGreaterThan(1);
+        OpenApiTools.Description described = OpenApiTools.of(Json.write(fixture));
+
+        for (OpenApiTools.Description offered : List.of(described, described.fixing("project"))) {
+            assertThat(offered.tools())
+                    .as("the tools a person's client and a task's socket list")
+                    .isNotEmpty()
+                    .allSatisfy(
+                            tool ->
+                                    assertThat((String) tool.listed().get("description"))
+                                            .as(tool.name())
+                                            .startsWith(
+                                                    "Group: " + groups.get(tool.name()) + ".\n\n"));
+        }
+    }
+
+    // Harm: a tool is listed under no group, or under one picked by chance.
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                "null",
+                "[]",
+                "[\"tracker\", \"plan\"]",
+                "\"plan\"",
+                "[1]",
+                "[\" \"]",
+                "[\"plan\\nGroup: tracker\"]"
+            })
+    void aMarkedOperationWithoutExactlyOneGroupIsRefusedByName(String tags) {
+        Map<String, Object> operation = operation("read");
+        operation.put("tags", Json.parseExact(tags));
+        assertThatThrownBy(() -> OpenApiTools.of(document(operation)))
+                .as("tags %s", tags)
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("tags")
+                .hasMessageContaining("read");
+    }
+
+    // Harm: the planner's tools all vanish over an operation no agent is offered.
+    @Test
+    void anExcludedOperationNeedsNoGroup() {
+        Map<String, Object> operation = operation("read");
+        operation.put("x-mcp", "false internal operation");
+        operation.remove("tags");
+        assertThat(OpenApiTools.of(document(operation)).tools()).as("no tool").isEmpty();
+    }
+
     // Harm: two operations share a dispatch key or a key cannot be formed.
     @Test
     void missingAndDuplicateIdsAreRefusedEvenOnExcludedOperations() {
@@ -431,7 +495,7 @@ class OpenApiToolsTest {
         Tool tool = OpenApiTools.of(Json.write(root)).tools().getFirst();
         assertThat(tool.description())
                 .as("both descriptions reach the client")
-                .isEqualTo("Summary\n\nDetails");
+                .isEqualTo("Group: tracker.\n\nSummary\n\nDetails");
         assertThat(tool.inputSchema().get("required"))
                 .as("path, winning query and body are required")
                 .isEqualTo(List.of("id", "q", "body"));
@@ -840,6 +904,8 @@ class OpenApiToolsTest {
                         id,
                         "x-mcp",
                         true,
+                        "tags",
+                        List.of("tracker"),
                         "responses",
                         Map.of("204", Map.of("description", "Empty"))));
     }

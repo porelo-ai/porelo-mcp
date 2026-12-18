@@ -185,7 +185,7 @@ class TaskPlannerTest {
         Map<?, ?> asked =
                 result(
                         session.handle(
-                                call(3, "queryModel", Map.of("body", Map.of("text", question)))));
+                                call(3, "queryPlans", Map.of("body", Map.of("text", question)))));
         String none = PlannerDaemonTest.answer("no-plan.json");
         planner.status = 404;
         planner.body = none;
@@ -194,7 +194,7 @@ class TaskPlannerTest {
 
         assertThat(names)
                 .as("the plan's reads are tools, what only the person may do is none")
-                .contains("getProjectPlans", "getDraft", "getPlan", "getPlanEvents", "queryModel")
+                .contains("getProjectPlans", "getDraft", "getPlan", "getPlanEvents", "queryPlans")
                 .doesNotContain("setPlanInputs", "endPlan", "releasePlan");
         assertThat(plan.get("structuredContent"))
                 .as("the plan's head, as the planner answered it: %s", plan)
@@ -217,7 +217,7 @@ class TaskPlannerTest {
                                         "tasks GET /projects/walk357/plans/plan-20261210-1/events?since=3 "))
                 .anyMatch(
                         seen ->
-                                seen.startsWith("tasks POST /projects/walk357/query ")
+                                seen.startsWith("tasks POST /projects/walk357/query/plans ")
                                         && seen.endsWith(
                                                 " " + Json.write(Map.of("text", question))))
                 .allMatch(seen -> seen.startsWith("tasks "));
@@ -246,7 +246,7 @@ class TaskPlannerTest {
                                         Map.of("story", "story-a", "project", "other"))));
 
         assertThat(tools)
-                .as("the daemon's tools and the planner's 39")
+                .as("the daemon's tools and the planner's 42")
                 .anyMatch(tool -> tool.get("name").equals("getStory"))
                 .anyMatch(tool -> tool.get("name").equals("Start"));
         java.util.Set<String> daemons =
@@ -259,8 +259,8 @@ class TaskPlannerTest {
         List<Map<?, ?>> planned =
                 tools.stream().filter(tool -> !daemons.contains(tool.get("name"))).toList();
         assertThat(planned)
-                .as("the planner's 39 operations whose path names a project")
-                .hasSize(39)
+                .as("the planner's 42 operations whose path names a project")
+                .hasSize(42)
                 .noneMatch(tool -> tool.get("name").equals("listPlans"));
         assertThat(planned)
                 .as("no planner tool's arguments name a project")
@@ -676,6 +676,8 @@ class TaskPlannerTest {
                                         "Start",
                                         "x-mcp",
                                         true,
+                                        "tags",
+                                        List.of("plan"),
                                         "parameters",
                                         List.of(
                                                 Map.of(

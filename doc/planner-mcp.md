@@ -368,10 +368,11 @@ With `"placements": true` the answer also places each issue as `<story>:<issue>`
 `<story>:<issue>:<sub-issue>`, each in its lane, the agent that builds it, with its order and reason; an issue of no
 story stands under its own id. A plan the project does not hold is the planner's refusal `NoPlan` with status 404.
 
-To pick out placements, the agent asks the planner's model with `queryModel` over the view `placements`; the views
-`plan` and `planEvents` hold the head and the events. The three views show one plan, the project's newest running one,
-else its newest ended one. `SHOW COLUMNS FROM placements` names a view's columns, which
-differ from the fields of `getPlan` where those are words of the query language, such as `groupId` and `position`:
+To pick out placements, the agent asks `queryPlans` over the view `placements`; the views `plan` and `planEvents` hold
+the head and the events. The three views show one plan, the project's newest running one, else its newest ended one.
+Issues, stories, blockers and breaches are asked with `queryTracker`, whose views hold nothing of a plan.
+`SHOW COLUMNS FROM placements` names a view's columns, which differ from the fields of `getPlan` where those are words
+of the query language, such as `groupId` and `position`:
 
 ```json
 {
@@ -480,9 +481,16 @@ the top level and any request body under `body`.
 
 In detail: [The person's planner's operations](binding.md#the-persons-planners-operations)
 
+The description of each tool opens with its group, `Group: tracker.` or `Group: plan.`, so an agent sees in the tool
+list what a tool touches.
+
+### Group `tracker`
+
+These tools read and change issues and stories.
+
 | Tool | What it does |
 |---|---|
-| `getWorkflow` | Read the project's workflow states, phases, work rules, and board faults. |
+| `getWorkflow` | Read the project's workflow states, phases, and board faults. |
 | `refreshProject` | Read the project's repositories now instead of waiting for the next poll. |
 | `refreshItem` | Read one issue, or one story with its issues, anew from the tracker. |
 | `listStories` | List a page of stories and their issues without descriptions. |
@@ -492,9 +500,6 @@ In detail: [The person's planner's operations](binding.md#the-persons-planners-o
 | `listStoryIssues` | List the issues belonging to one story. |
 | `setStoryIssues` | Replace and reorder a story's issue list. |
 | `setStoryText` | Update a story's title, text parts, and topic and platform labels. |
-| `proposeStoryWork` | Propose tasks and defaults for a story without starting work. |
-| `getStoryWork` | Read the current work run and valid offers for a story. |
-| `getProjectWork` | Read the project's running work: its tasks and the items that ask the person. |
 | `getIssue` | Read one issue with its text, sub-issues, and fields. |
 | `setWorker` | Set who works on an issue. |
 | `setIssueFields` | Update an issue's size, estimate, priority, and rank. |
@@ -515,7 +520,22 @@ In detail: [The person's planner's operations](binding.md#the-persons-planners-o
 | `getSave` | Read whether a queued save was saved, with its revision, or held, and why. |
 | `applyBoardChange` | Create new issues and update existing ones in one batch call. |
 | `setFieldsOfMany` | Update priority, size, and story across multiple issues and stories at once. |
-| `queryModel` | Ask the planner's model a question over its views, the plan's among them. |
+| `queryTracker` | Ask the board a question over its views: issues, stories, blockers and breaches. |
+
+### Group `plan`
+
+These tools read plans, runs and the work rules. `proposeStoryWork` and `previewPlan` only preview; none of them starts
+anything. A story and an issue name no run in their own answers: `getStoryWork` reads a story's run, `getIssueWork` an
+issue's work, and `getProjectWork` both for the whole project.
+
+| Tool | What it does |
+|---|---|
+| `proposeStoryWork` | Propose tasks and defaults for a story without starting work. |
+| `getStoryWork` | Read the current work run and valid offers for a story. |
+| `getIssueWork` | Read what the runs know of one issue: its reading rounds, its findings, whether a task works on it, and whether it asks the person. |
+| `getProjectWork` | Read the project's running work: its tasks, the items that ask the person, and the work of each story and issue that has any. |
+| `getWorkRules` | Read the project's work rules, one for each state work is started for, and their faults. |
+| `queryPlans` | Ask the plans and runs a question over their views, such as `plan`, `placements` and `runs`. |
 | `listPlans` | List every plan of every project, drafts among them; not offered to a task. |
 | `getProjectPlans` | List the project's plans, drafts among them. |
 | `getDraft` | Read a draft: its issues, its open checks, and its plan placed in time. |

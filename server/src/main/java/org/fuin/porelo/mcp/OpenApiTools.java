@@ -269,6 +269,7 @@ final class OpenApiTools {
                         bodySchema != null,
                         required));
         final List<String> words = new ArrayList<>();
+        words.add("Group: " + group(id, operation) + ".");
         for (final String field : List.of("summary", "description")) {
             if (operation.get(field) instanceof String value && !value.isBlank()) {
                 words.add(value);
@@ -276,6 +277,18 @@ final class OpenApiTools {
         }
         return new Tool(
                 id, id, String.join("\n\n", words), new Schema().root(input), output(operation));
+    }
+
+    /** The one tag of an offered operation, in the planner's own word; MCP has no group. */
+    private static String group(String id, Map<String, Object> operation) {
+        if (operation.get("tags") instanceof List<?> tags
+                && tags.size() == 1
+                && tags.getFirst() instanceof String tag
+                && tag.equals(tag.strip())
+                && tag.lines().count() == 1) {
+            return tag;
+        }
+        throw new IllegalArgumentException("Not exactly one group in the tags of " + id);
     }
 
     private void parameters(

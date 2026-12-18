@@ -226,17 +226,21 @@ them and the task form below. It reads no file of the planner's and holds no tok
 ## The person's planner's operations
 
 - At start, `porelo-mcp planner` reads the running planner's description, `GET /openapi` (OpenAPI 3.1, JSON), once. Each
-  operation marked `x-mcp: true` is one tool, named by its `operationId`, described by its summary and description;
-  every other operation is no tool. An operation added to the planner and marked arrives as a tool without a change
-  here.
+  operation marked `x-mcp: true` is one tool, named by its `operationId`, described by its group, its summary and its
+  description; every other operation is no tool. An operation added to the planner and marked arrives as a tool
+  without a change here.
+- The group is the operation's one tag in the description. MCP's tool list has no group of its own, so each tool's
+  description opens with the line `Group: <tag>.`, over stdio and on a task's socket alike; `porelo-mcp` holds no list
+  of groups.
 - A tool's input is one object: the operation's path and query parameters by name, and its JSON request body as
   `body`; its schemas come from the description, every `$ref` resolved into the tool's own `$defs`, named by its
   decoded pointer and written back percent-encoded where a URI fragment needs it. Its output schema is the lowest 2xx
   answer's JSON schema when its type is `object`; `{"type": "object", "properties": {"result": <schema>},
   "required": ["result"]}` when its type allows no object, since such an answer comes under `result`; and a bare
   object schema when it may be either.
-- A description is refused whole when a schema's own `$defs` holds the name a reached component takes, or when an
-  `x-mcp: false <reason>` carries a reason that is empty, not its stripped form or longer than 200 characters.
+- A description is refused whole when a schema's own `$defs` holds the name a reached component takes, when an
+  `x-mcp: false <reason>` carries a reason that is empty, not its stripped form or longer than 200 characters, or when
+  an operation marked `x-mcp: true` has not exactly one tag.
 - A call fills the path, each argument percent-encoded as one segment (an empty one, `.` and `..` are refused), adds the
   query in the declared order and sends `body` as JSON on the planner's socket as above. An argument that cannot be
   sent, or one the description requires and the call leaves out (a path parameter, a query parameter marked required,

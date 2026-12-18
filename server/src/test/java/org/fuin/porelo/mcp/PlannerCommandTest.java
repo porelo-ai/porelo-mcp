@@ -125,7 +125,7 @@ class PlannerCommandTest {
                     .as(
                             "the plan's reads are tools, what only the person may do is none: %s",
                             read.err)
-                    .contains("getPlan", "getPlanEvents", "queryModel")
+                    .contains("getPlan", "getPlanEvents", "queryPlans")
                     .doesNotContain("setPlanInputs", "endPlan");
             assertThat(result(read.answers.get(1)).get("structuredContent"))
                     .as("the plan's head with its placements, as the planner answered it")
@@ -422,7 +422,7 @@ class PlannerCommandTest {
                 }
             }
         }
-        assertThat(meant).as("the fixture marks operations for agents").hasSize(40);
+        assertThat(meant).as("the fixture marks operations for agents").hasSize(43);
         return meant;
     }
 
