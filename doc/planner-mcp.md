@@ -300,6 +300,70 @@ The planner reports the new issue is not assigned to a story yet:
 }
 ```
 
+## You want a save whose answer was lost to be made only once
+
+The answer to a save can be lost, when the connection breaks or the planner takes longer than the call waits. The
+save may still have been made. So that nothing stands on the board twice, the agent gives each save a key of its own in
+`requestKey`, such as a random UUID, and a new one for every new save.
+
+You ask your agent: "Create an issue in project `example` for repository `app` to count dropped jobs." The agent calls
+`createIssue` with a key:
+
+```json
+{
+  "project": "example",
+  "body": {
+    "requestKey": "0b8f6c1e-5d27-4a93-9c44-e1f7a2d3b650",
+    "repository": "app",
+    "title": "Count dropped jobs",
+    "mustBeTrue": "A counter tells how many jobs were dropped.",
+    "size": "S",
+    "seen": {}
+  }
+}
+```
+
+No answer comes, and the tool's error `NO_ANSWER` says to send the same call again with the same `requestKey`. The
+agent does so and changes nothing in it. The planner knows the key, makes no second issue and gives the first call's
+answer:
+
+```json
+{
+  "id": "EX3",
+  "revision": "rev-17",
+  "versions": {
+    "EX3": "4b227777d4dd1fc61c6f884f48641d02b4d121d3"
+  }
+}
+```
+
+The same key with any other content, or from another caller, is the planner's refusal `RequestKeyReused` with status
+409, and nothing is written. So is a key whose save the planner no longer keeps; then the agent reads the board before
+it sends anything again. `confirm` is content too, so a call sent again with it takes a new key. A save that
+carried no key is not sent again before the agent has read what the board holds.
+
+To ask what became of a save without sending it again, the agent calls `getSave` with the key in place of the save's
+id:
+
+```json
+{
+  "project": "example",
+  "save": "0b8f6c1e-5d27-4a93-9c44-e1f7a2d3b650"
+}
+```
+
+The planner keeps the newest 1,000 ended saves of a project, and in a project without an adapter only until it stops.
+When much time has passed or the planner was started anew, the agent therefore asks with `getSave` before it sends the
+save again.
+
+A save the planner still keeps answers its state, as a queued move does. Otherwise the refusal says what to do:
+
+| Refusal | Status | What the agent does |
+|---|---|---|
+| `NeverTaken` | 404 | The planner never took the save. The agent may send it. |
+| `NoLongerKept` | 410 | The planner took it, but no longer keeps how it ended. The agent looks on the board first. |
+| `SaveNotTold` | 404 | The planner cannot tell which of the two it is. The agent looks on the board first. |
+
 ## You want your agent to read the plan its work runs under
 
 A plan is the planner's own object over a project's running work: its bounds, its stories with their baselines and

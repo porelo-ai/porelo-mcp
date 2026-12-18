@@ -145,6 +145,47 @@ class OpenApiToolsTest {
                 .isEqualTo(List.of("string", "null"));
     }
 
+    // Harm: a tool that saves takes no key, so an agent whose answer was lost makes the save twice,
+    // or one that saves nothing promises a key it ignores.
+    @Test
+    void everyTrackerToolThatSavesTakesACallersKeyAndNoneThatOnlyReadsDoes() throws Exception {
+        Set<String> savesNothing = Set.of("previewCorrection", "queryTracker");
+        Map<String, Tool> tools = tools();
+        List<String> saving = new ArrayList<>();
+        List<String> keyed = new ArrayList<>();
+        for (Object path : object(fixture().get("paths")).values()) {
+            object(path)
+                    .forEach(
+                            (method, value) -> {
+                                if (!(value instanceof Map<?, ?> operation)
+                                        || !Boolean.TRUE.equals(operation.get("x-mcp"))
+                                        || !operation.containsKey("requestBody")) {
+                                    return;
+                                }
+                                String name = (String) operation.get("operationId");
+                                if (List.of("tracker").equals(operation.get("tags"))
+                                        && !savesNothing.contains(name)) {
+                                    saving.add(name);
+                                }
+                                Map<String, Object> input = tools.get(name).inputSchema();
+                                Map<String, Object> body =
+                                        resolve(
+                                                input,
+                                                object(
+                                                        object(input.get("properties"))
+                                                                .get("body")));
+                                if (everyFormTakesAKey(input, body)) {
+                                    keyed.add(name);
+                                }
+                            });
+        }
+
+        assertThat(saving).as("the tracker's saving tools with a body").hasSize(15);
+        assertThat(keyed)
+                .as("the tools whose body takes requestKey")
+                .containsExactlyInAnyOrderElementsOf(saving);
+    }
+
     // Harm: the tool lacks a story's sections, its two leads or a part that null removes, so an
     // agent cannot rewrite or remove them, or its client refuses the null before the planner sees
     // it.
@@ -845,6 +886,15 @@ class OpenApiToolsTest {
                 .tools()
                 .forEach(tool -> tools.put(tool.name(), tool));
         return tools;
+    }
+
+    /** Whether a body takes requestKey, in each of its forms when it has several. */
+    private static boolean everyFormTakesAKey(Map<String, Object> root, Map<String, Object> body) {
+        if (body.get("oneOf") instanceof List<?> forms) {
+            return forms.stream()
+                    .allMatch(form -> everyFormTakesAKey(root, resolve(root, object(form))));
+        }
+        return object(body.get("properties")).containsKey("requestKey");
     }
 
     private static Map<String, Object> member(

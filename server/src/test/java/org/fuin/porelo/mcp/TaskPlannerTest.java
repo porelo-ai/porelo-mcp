@@ -313,6 +313,81 @@ class TaskPlannerTest {
                                         + "}}"));
     }
 
+    // Harm: a save made twice, since its key was dropped or changed on the way to the planner.
+    @Test
+    void aSavesKeyReachesThePlannerAsTheTaskWroteItAndNoneIsMadeUp() throws Exception {
+        planner.body = null;
+        McpSession session = session(Map.of("SignFor", keys.signFor()));
+        Map<String, Object> keyed = Map.of("requestKey", "a.save_1-B", "text", "Seen.");
+        Map<String, Object> unkeyed = Map.of("text", "Seen.");
+
+        session.handle(call(1, "comment", Map.of("issue", "issue-a", "body", keyed)));
+        session.handle(call(2, "comment", Map.of("issue", "issue-b", "body", unkeyed)));
+
+        assertThat(
+                        Json.parseDecimals(
+                                planner.bodyOf(
+                                        "tasks POST /projects/walk357/issues/issue-a/comments")))
+                .as("the key as the task's agent wrote it")
+                .isEqualTo(keyed);
+        assertThat(
+                        Json.parseDecimals(
+                                planner.bodyOf(
+                                        "tasks POST /projects/walk357/issues/issue-b/comments")))
+                .as("a save without a key stays without one")
+                .isEqualTo(unkeyed);
+    }
+
+    // Harm: the planner's word on a save asked for by its key is lost on the way, or its
+    // description no longer tells a save never taken from one to look up first, and the agent makes
+    // it twice.
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                "SaveNotHere 404 NeverTaken",
+                "SaveNoLongerKept 410 NoLongerKept",
+                "SaveNotHere 404 SaveNotTold"
+            })
+    void aSaveAskedForByItsKeyAnswersWhatBecameOfItByName(String refusal) throws Exception {
+        String[] parts = refusal.split(" ");
+        String name = parts[2];
+        Map<String, Object> example = OpenApiToolsTest.fixture();
+        for (String at :
+                List.of(
+                        "components",
+                        "responses",
+                        parts[0],
+                        "content",
+                        "application/problem+json",
+                        "examples",
+                        name,
+                        "value")) {
+            example = OpenApiToolsTest.object(example.get(at));
+            assertThat(example).as("the description's example of %s at %s", name, at).isNotNull();
+        }
+        planner.status = Integer.parseInt(parts[1]);
+        planner.body = Json.write(example);
+        McpSession session = session(Map.of("SignFor", keys.signFor()));
+
+        Map<?, ?> answer = result(session.handle(call(1, "getSave", Map.of("save", "a.save_1-B"))));
+
+        assertThat(planner.seen)
+                .as("the key goes where a save's id goes, unchanged")
+                .anyMatch(seen -> seen.startsWith("tasks GET /projects/walk357/saves/a.save_1-B "));
+        assertThat(answer.get("isError")).as("a tool error").isEqualTo(true);
+        assertThat(answer.get("structuredContent"))
+                .as("named as the planner names it, its body whole")
+                .isEqualTo(
+                        Json.parseDecimals(
+                                "{\"error\":\""
+                                        + name
+                                        + "\",\"parameters\":{\"status\":"
+                                        + planner.status
+                                        + ",\"body\":"
+                                        + planner.body
+                                        + "}}"));
+    }
+
     // Harm: a task without a certificate sending its call unsigned, or the refusal lost.
     @Test
     void aSigningRefusalIsAJsonRpcErrorNamingItAndNothingReachesThePlanner() throws Exception {

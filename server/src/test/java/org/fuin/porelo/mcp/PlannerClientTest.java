@@ -354,6 +354,37 @@ class PlannerClientTest {
         assertThat(sent.getMessage()).contains("TIMED_OUT", "may still carry it out");
     }
 
+    // Harm: an agent whose save lost its answer makes it twice, since it was not told its key makes
+    // the repeat safe, or was told so for a save that carried none.
+    @Test
+    void aLostAnswerNamesTheKeyAsTheWayBackOnlyForASaveThatCarriedOneAndIsSentOnce() {
+        planner.failures.add(new NoAnswer(NoAnswer.Reason.TIMED_OUT, "timed out", null));
+        planner.failures.add(new NoAnswer(NoAnswer.Reason.TIMED_OUT, "timed out", null));
+
+        final Planner.Unavailable keyed =
+                unavailable(
+                        person(),
+                        new Planner.Request("POST", "/p/issues", "{\"requestKey\":\"k-1\"}"));
+        final int sentWithKey = planner.deadlines.size();
+        final Planner.Unavailable unkeyed =
+                unavailable(
+                        person(),
+                        new Planner.Request("POST", "/p/issues", "{\"title\":\"no requestKey\"}"));
+
+        assertThat(sentWithKey).as("the keyed save reached the planner once").isEqualTo(1);
+        assertThat(planner.deadlines).as("porelo-mcp sends neither again itself").hasSize(2);
+        assertThat(keyed.getMessage())
+                .as("a save with a key is sent again as it was")
+                .contains("send the same call again", "same requestKey")
+                .as("a key the planner may have forgotten is asked for first")
+                .contains("ask getSave with the key first")
+                .doesNotContain("read what it holds");
+        assertThat(unkeyed.getMessage())
+                .as("a save without a key is looked up first")
+                .contains("read what it holds before sending it again")
+                .doesNotContain("send the same call again");
+    }
+
     // Harm: an agent told a call may have been carried out when only the run's read failed.
     @Test
     void aRunThatCannotBeReadSaysTheCallWasNotSent() {

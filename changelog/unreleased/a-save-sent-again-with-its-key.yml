@@ -1,0 +1,2 @@
+title: 'A planner save whose answer was lost says how to go on: one that carried a requestKey is sent again unchanged with the same key and is made once, any other is read first. The tools that save take the key from the planner''s description.'
+type: added

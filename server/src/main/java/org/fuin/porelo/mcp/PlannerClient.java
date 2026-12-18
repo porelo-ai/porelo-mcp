@@ -18,6 +18,7 @@ import org.fuin.porelo.planner.client.PlannerClient.NoAnswer;
 import org.fuin.porelo.planner.client.PlannerClient.NotConnected;
 import org.fuin.porelo.planner.client.PlannerSignature;
 import org.fuin.porelo.planner.client.PlannerSockets;
+import org.fuin.porelo.wire.Json;
 import org.fuin.porelo.wire.LimitFactors;
 import org.jspecify.annotations.Nullable;
 
@@ -46,6 +47,9 @@ final class PlannerClient implements Planner {
     private static final int SHOWN = 512;
 
     private static final String JSON = "application/json";
+
+    /** The field of a save's body that carries its caller's key, as the planner names it. */
+    private static final String REQUEST_KEY = "requestKey";
 
     private final Supplier<PlannerSockets> sockets;
 
@@ -339,10 +343,23 @@ final class PlannerClient implements Planner {
                             + limit.toSeconds()
                             + " s ("
                             + ex.reason()
-                            + "); it may still carry it out: read what it holds before sending"
-                            + " it again",
+                            + "); it may still carry it out: "
+                            + wayBack(request),
                     ex);
         }
+    }
+
+    /** What a caller whose answer was lost does next, so that nothing is made twice. */
+    private static String wayBack(Request request) {
+        final String body = request.body();
+        return body != null
+                        && Json.parseDecimals(body) instanceof Map<?, ?> fields
+                        && fields.get(REQUEST_KEY) != null
+                ? "send the same call again with the same "
+                        + REQUEST_KEY
+                        + " and nothing else changed, and it is made once; when much time has passed"
+                        + " or the planner was started anew, ask getSave with the key first"
+                : "read what it holds before sending it again";
     }
 
     private static byte[] body(Request request) {

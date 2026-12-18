@@ -257,7 +257,10 @@ them and the task form below. It reads no file of the planner's and holds no tok
   JSON-RPC error (`-32603`) naming the reason.
 - A request that may have reached the planner but got no answer within its limit, lost its connection before one, or
   was answered with more than 16 MiB or in no form HTTP allows, fails as `NO_ANSWER`: the planner may still carry it
-  out, so the caller reads what it holds before sending the request again. `NOT_RUNNING` means not one byte was sent.
+  out. The error names the way back: a call whose body carried a `requestKey` is sent again unchanged with the same key,
+  or, since the planner keeps a key only for a while, asked for with `getSave` first when much time has passed or the
+  planner was started anew; any other is sent again only after the caller read what the planner holds. porelo-mcp passes
+  the key on as the caller wrote it and never makes one up. `NOT_RUNNING` means not one byte was sent.
   A `401` on `planner.sock` is `NOT_ACCEPTED` at once. porelo-mcp never sends a request again itself, except a task's
   after a `401` to a planner started anew.
 
