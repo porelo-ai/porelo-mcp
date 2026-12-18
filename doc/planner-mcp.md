@@ -232,8 +232,8 @@ The move is queued, not yet saved. To learn how it ended, the agent calls `getSa
 ```
 
 While the save waits or is being written, the planner answers `QUEUED` or `SAVING`, and the agent asks again later.
-Once the save is written, it answers `SAVED` with the revision it left; a save that was held answers `HELD` with the
-reason:
+Once the save is written, it answers `SAVED` with the revision it left, and a `note` when the tracker had not told
+whether the write stood and the planner settled it itself; a save that was held answers `HELD` with the reason:
 
 ```json
 {
@@ -302,12 +302,16 @@ The planner reports the new issue is not assigned to a story yet:
 
 ## You want your agent to read the plan its work runs under
 
-The plan is the planner's own object over a project's running work: its bounds, its stories with their baselines and
-forecast ends, the placements of their issues and every change as an event. An agent reads all of it; setting the
-plan's inputs and ending it stay yours, in the Porelo window, and are no tools. You ask your agent: "Show me the plan
-of project `example`, where the work of the agent `Core` is placed, and what changed since revision 1."
+A plan is the planner's own object over a project's running work: its bounds, its stories with their baselines and
+forecast ends, the placements of their issues and every change as an event. A project may run several plans at once,
+each with an id of its own. A plan begins as a draft, the issues chosen for it, and starts when the draft is released.
+An agent reads all of it; making, changing and releasing a draft, setting a plan's inputs and ending a plan stay
+yours, in the Porelo window, and are no tools.
 
-The agent calls `getPlan` for the plan's head:
+Plans need the Matrix homeserver on the machine the planner runs on. You ask your agent: "Show me the plan of project
+`example`, where the work of the agent `Core` is placed, and what changed since revision 1."
+
+The agent calls `getProjectPlans` for the project's plans:
 
 ```json
 {
@@ -315,11 +319,36 @@ The agent calls `getPlan` for the plan's head:
 }
 ```
 
-The planner answers the running plan, or the last one ended until the next one starts:
+The planner lists the plans, drafts among them, the oldest first; a project that never had one answers an empty list:
+
+```json
+{
+  "plans": [
+    {
+      "id": "plan-20261210-1",
+      "name": "Retries",
+      "state": "RUNNING",
+      "started": "2026-12-10T18:28:00Z"
+    }
+  ]
+}
+```
+
+The agent calls `getPlan` with that id for the plan's head:
+
+```json
+{
+  "project": "example",
+  "plan": "plan-20261210-1"
+}
+```
+
+The planner answers the plan as last computed:
 
 ```json
 {
   "id": "plan-20261210-1",
+  "name": "Retries",
   "state": "RUNNING",
   "revision": 7,
   "bounds": { "end": "2026-12-11T06:28:00Z", "tokens": 600000000 },
@@ -336,11 +365,12 @@ The planner answers the running plan, or the last one ended until the next one s
 ```
 
 With `"placements": true` the answer also places each issue as `<story>:<issue>`, a sub-issue's step as
-`<story>:<issue>:<sub-issue>`, each in its lane, the agent that builds it, with its order and reason. A project
-without a plan is the planner's refusal `NoPlan` with status 404.
+`<story>:<issue>:<sub-issue>`, each in its lane, the agent that builds it, with its order and reason; an issue of no
+story stands under its own id. A plan the project does not hold is the planner's refusal `NoPlan` with status 404.
 
 To pick out placements, the agent asks the planner's model with `queryModel` over the view `placements`; the views
-`plan` and `planEvents` hold the head and the events. `SHOW COLUMNS FROM placements` names a view's columns, which
+`plan` and `planEvents` hold the head and the events. The three views show one plan, the project's newest running one,
+else its newest ended one. `SHOW COLUMNS FROM placements` names a view's columns, which
 differ from the fields of `getPlan` where those are words of the query language, such as `groupId` and `position`:
 
 ```json
@@ -357,6 +387,7 @@ The agent reads the events with `getPlanEvents`, from the revision it names:
 ```json
 {
   "project": "example",
+  "plan": "plan-20261210-1",
   "since": 1
 }
 ```
@@ -372,7 +403,7 @@ last names `next`, the revision the agent passes as `since` for the following pa
       "at": "2026-12-10T18:28:00Z",
       "kind": "PLAN_STARTED",
       "maker": { "kind": "PERSON" },
-      "reason": { "code": "STARTED_BY_PERSON", "text": "The person started work on a story." },
+      "reason": { "code": "RELEASED", "text": "The person released the plan's draft as a plan of its own." },
       "subject": "plan-20261210-1",
       "change": { "story": "ST1" }
     }
@@ -385,7 +416,62 @@ A revision the planner no longer keeps is never an empty page: it is the planner
 410, whose body names the oldest revision kept in `parameters.oldest`, and the agent reads on from there.
 
 An agent in a Porelo task reads the plan the same way through its task socket, without naming the project: its
-calls go to its own task's project.
+calls go to its own task's project. `listPlans` reads the plans of every project, so a task is not offered it.
+
+## You want your agent to check a draft before you release it
+
+You ask your agent: "What keeps the draft in project `example` from being released, and when would its work end?"
+
+The agent finds the draft's id with `getProjectPlans`, where its state is `DRAFT`, and calls `getDraft` with it:
+
+```json
+{
+  "project": "example",
+  "plan": "plan-20261211-1",
+  "placements": false
+}
+```
+
+The planner answers the draft's issues, its open checks, each with what settles it, and under `plan` the plan a release
+now would start, placed in time. Without `"placements": false` that plan also names each issue's placement:
+
+```json
+{
+  "id": "plan-20261211-1",
+  "revision": 2,
+  "issues": [{ "issue": "EX1", "story": "ST1" }],
+  "checks": [{ "kind": "NOT_IN_BACKLOG", "issue": "EX1", "names": "Analyzed", "settles": ["LEAVE_OUT"] }],
+  "plan": {
+    "id": "plan-20261211-1",
+    "state": "DRAFT",
+    "revision": 2,
+    "bounds": { "end": "2026-12-11T20:00:00Z", "tokens": 600000000 },
+    "held": [],
+    "stories": [
+      {
+        "story": "ST1",
+        "baseline": { "at": "2026-12-11T08:00:00Z", "end": "2026-12-11T20:00:00Z" },
+        "endByEstimates": "2026-12-11T08:45:00Z",
+        "milestones": ["JOINED"]
+      }
+    ]
+  }
+}
+```
+
+Nothing of a draft runs, and no agent acts on it until you release it. A deleted draft stands in no list, and
+`getDraft` answers it with `NoPlan`, status 404, as it does a plan that is no draft.
+
+What an agent may be told instead of a plan:
+
+| Refusal | Status | What it means |
+|---|---|---|
+| `PlansNeedHomeserver` | 403 | The Matrix homeserver is not installed on the planner's machine, or not completely. Every tool that reads or previews a plan answers it; the board's tools keep working. |
+| `InstallationUnreadable` | 503 | The planner cannot read whether the homeserver is installed. |
+| `NoPlan` | 404 | The project holds no such plan, or for `getDraft` no such draft. |
+
+While the homeserver is being removed, the planner refuses your release of a draft in the Porelo window, and the draft
+stays as it is. No tool releases a draft, so no agent gets that refusal.
 
 ## Its tools
 
@@ -430,6 +516,9 @@ In detail: [The person's planner's operations](binding.md#the-persons-planners-o
 | `applyBoardChange` | Create new issues and update existing ones in one batch call. |
 | `setFieldsOfMany` | Update priority, size, and story across multiple issues and stories at once. |
 | `queryModel` | Ask the planner's model a question over its views, the plan's among them. |
-| `getPlan` | Read the project's plan: bounds, stories with baselines and forecast ends, and optionally placements. |
-| `getPlanEvents` | Read the plan's events from a revision on, page by page. |
-| `previewPlan` | Preview the running plan under given inputs, which writes nothing. |
+| `listPlans` | List every plan of every project, drafts among them; not offered to a task. |
+| `getProjectPlans` | List the project's plans, drafts among them. |
+| `getDraft` | Read a draft: its issues, its open checks, and its plan placed in time. |
+| `getPlan` | Read one plan: bounds, stories with baselines and forecast ends, and optionally placements. |
+| `getPlanEvents` | Read one plan's events from a revision on, page by page. |
+| `previewPlan` | Preview a running plan under given inputs, which writes nothing. |

@@ -31,7 +31,7 @@ class OpenApiToolsTest {
                 }
             }
         }
-        assertThat(allowed).as("the real description's allowed reference set").hasSize(37);
+        assertThat(allowed).as("the real description's allowed reference set").hasSize(40);
         OpenApiTools.Description described = OpenApiTools.of(Json.write(fixture));
         McpSession session = new McpSession(described.tools(), (method, args) -> Map.of(), "0");
         Map<String, Object> reply =
@@ -69,7 +69,7 @@ class OpenApiToolsTest {
         assertThat(OpenApiTools.of(Json.write(fixture)).tools())
                 .as("a future marked operation")
                 .extracting(Tool::name)
-                .hasSize(38)
+                .hasSize(41)
                 .contains("future");
     }
 
@@ -83,10 +83,11 @@ class OpenApiToolsTest {
         OpenApiTools.Description fixed = OpenApiTools.of(Json.write(fixture)).fixing("project");
 
         assertThat(fixed.tools())
-                .as("the fixture's 37 operations, each under /projects/{project}, not /future")
+                .as(
+                        "the fixture's 39 operations under /projects/{project}, neither /plans nor /future")
                 .extracting(Tool::name)
-                .hasSize(37)
-                .doesNotContain("future");
+                .hasSize(39)
+                .doesNotContain("future", "listPlans");
         assertThat(fixed.tools())
                 .as("no input names the project")
                 .allSatisfy(
@@ -259,8 +260,9 @@ class OpenApiToolsTest {
                 .as("a save's id, state and items are always answered")
                 .containsExactlyInAnyOrder("id", "state", "items");
         assertThat(object(state.get("properties")))
-                .as("the revision once saved, the reason once held")
-                .containsOnlyKeys("id", "state", "revision", "reason", "items");
+                .as(
+                        "the revision once saved, its note when the planner ended it, the reason once held")
+                .containsOnlyKeys("id", "state", "revision", "reason", "note", "items");
     }
 
     // Harm: an agent's client refuses a story's id in a move before the planner can judge it.

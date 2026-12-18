@@ -167,10 +167,17 @@ class TaskPlannerTest {
                 tools(session).stream().map(tool -> (String) tool.get("name")).toList();
         String head = PlannerDaemonTest.answer("get-plan.json");
         planner.body = head;
-        Map<?, ?> plan = result(session.handle(call(1, "getPlan", Map.of())));
+        Map<?, ?> plan =
+                result(session.handle(call(1, "getPlan", Map.of("plan", "plan-20261210-1"))));
         String last = PlannerDaemonTest.answer("get-plan-events-last.json");
         planner.body = last;
-        Map<?, ?> events = result(session.handle(call(2, "getPlanEvents", Map.of("since", 3))));
+        Map<?, ?> events =
+                result(
+                        session.handle(
+                                call(
+                                        2,
+                                        "getPlanEvents",
+                                        Map.of("plan", "plan-20261210-1", "since", 3))));
         String question =
                 "SELECT groupId, lane, position, reasonCode FROM placements"
                         + " WHERE lane = 'MCP' ORDER BY position";
@@ -182,12 +189,13 @@ class TaskPlannerTest {
         String none = PlannerDaemonTest.answer("no-plan.json");
         planner.status = 404;
         planner.body = none;
-        Map<?, ?> noPlan = result(session.handle(call(4, "getPlan", Map.of())));
+        Map<?, ?> noPlan =
+                result(session.handle(call(4, "getPlan", Map.of("plan", "plan-20261210-9"))));
 
         assertThat(names)
                 .as("the plan's reads are tools, what only the person may do is none")
-                .contains("getPlan", "getPlanEvents", "queryModel")
-                .doesNotContain("setPlanInputs", "endPlan");
+                .contains("getProjectPlans", "getDraft", "getPlan", "getPlanEvents", "queryModel")
+                .doesNotContain("setPlanInputs", "endPlan", "releasePlan");
         assertThat(plan.get("structuredContent"))
                 .as("the plan's head, as the planner answered it: %s", plan)
                 .isEqualTo(Json.parseDecimals(head));
@@ -199,9 +207,14 @@ class TaskPlannerTest {
         assertThat(asked.get("isError")).as("asked: %s", asked).isEqualTo(false);
         assertThat(planner.seen)
                 .as("each read went to the principal's project, signed on the tasks' socket")
-                .anyMatch(seen -> seen.startsWith("tasks GET /projects/walk357/plan "))
                 .anyMatch(
-                        seen -> seen.startsWith("tasks GET /projects/walk357/plan/events?since=3 "))
+                        seen ->
+                                seen.startsWith(
+                                        "tasks GET /projects/walk357/plans/plan-20261210-1 "))
+                .anyMatch(
+                        seen ->
+                                seen.startsWith(
+                                        "tasks GET /projects/walk357/plans/plan-20261210-1/events?since=3 "))
                 .anyMatch(
                         seen ->
                                 seen.startsWith("tasks POST /projects/walk357/query ")
@@ -210,7 +223,7 @@ class TaskPlannerTest {
                 .allMatch(seen -> seen.startsWith("tasks "));
         assertThat(planner.callers).as("signed by the task").containsOnly(PRINCIPAL);
         assertThat(noPlan.get("structuredContent"))
-                .as("a project without a plan is the planner's refusal as it came")
+                .as("a plan the project does not hold is the planner's refusal as it came")
                 .isEqualTo(
                         Json.parseDecimals(
                                 "{\"error\":\"NoPlan\",\"parameters\":{\"status\":404,\"body\":"
@@ -233,7 +246,7 @@ class TaskPlannerTest {
                                         Map.of("story", "story-a", "project", "other"))));
 
         assertThat(tools)
-                .as("the daemon's tools and the planner's 37")
+                .as("the daemon's tools and the planner's 39")
                 .anyMatch(tool -> tool.get("name").equals("getStory"))
                 .anyMatch(tool -> tool.get("name").equals("Start"));
         java.util.Set<String> daemons =
@@ -245,7 +258,10 @@ class TaskPlannerTest {
                         .collect(java.util.stream.Collectors.toSet());
         List<Map<?, ?>> planned =
                 tools.stream().filter(tool -> !daemons.contains(tool.get("name"))).toList();
-        assertThat(planned).as("the planner's 37 operations").hasSize(37);
+        assertThat(planned)
+                .as("the planner's 39 operations whose path names a project")
+                .hasSize(39)
+                .noneMatch(tool -> tool.get("name").equals("listPlans"));
         assertThat(planned)
                 .as("no planner tool's arguments name a project")
                 .noneMatch(

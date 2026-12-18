@@ -1,0 +1,1 @@
+{"detail":"Plans need the Matrix homeserver on this computer.","instance":"/","status":403,"title":"PlansNeedHomeserver","type":"urn:porelo-planner:PlansNeedHomeserver","parameters":{"project":"p"}}

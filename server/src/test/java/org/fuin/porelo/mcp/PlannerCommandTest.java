@@ -106,7 +106,13 @@ class PlannerCommandTest {
                                             "name",
                                             "getPlan",
                                             "arguments",
-                                            Map.of("project", "p", "placements", true))));
+                                            Map.of(
+                                                    "project",
+                                                    "p",
+                                                    "plan",
+                                                    "mock-plan",
+                                                    "placements",
+                                                    true))));
             final String page = PlannerDaemonTest.answer("get-plan-events-page.json");
             planner.body = page;
             final Ran paged = run(runtime, request(3, "tools/call", events(1)));
@@ -135,9 +141,11 @@ class PlannerCommandTest {
                     .anyMatch(
                             line ->
                                     line.startsWith(
-                                            "planner GET /projects/p/plan?placements=true "))
+                                            "planner GET /projects/p/plans/mock-plan?placements=true "))
                     .anyMatch(
-                            line -> line.startsWith("planner GET /projects/p/plan/events?since=1 "))
+                            line ->
+                                    line.startsWith(
+                                            "planner GET /projects/p/plans/mock-plan/events?since=1 "))
                     .noneMatch(line -> line.startsWith("tasks "));
             assertThat(result(refused.answers.get(0)).get("isError"))
                     .as("a revision no longer kept is a tool error, never an empty page")
@@ -152,8 +160,80 @@ class PlannerCommandTest {
         }
     }
 
+    // Harm: an agent releases or changes a draft, which only the person may, or takes a machine
+    // without the homeserver for a project without a draft and never says what is missing.
+    @Test
+    void anAgentReadsADraftButNeverReleasesItAndLearnsThatPlansNeedTheHomeserver()
+            throws Exception {
+        try (StandInPlanner planner = new StandInPlanner(parent)) {
+            planner.openApi = description();
+            final String missing = PlannerDaemonTest.answer("plans-need-homeserver.json");
+            planner.status = 403;
+            planner.body = missing;
+            final Ran ran =
+                    run(
+                            planner.runtime(),
+                            request(1, "tools/list", Map.of()),
+                            request(
+                                    2,
+                                    "tools/call",
+                                    Map.of(
+                                            "name",
+                                            "getDraft",
+                                            "arguments",
+                                            Map.of("project", "p", "plan", "plan-1"))));
+
+            assertThat(StdioCommandTest.toolNames(ran.answers.get(0)))
+                    .as("the plans and drafts are read, never made, changed or released")
+                    .contains("listPlans", "getProjectPlans", "getDraft")
+                    .doesNotContain("createDraft", "putDraft", "deleteDraft", "releasePlan");
+            assertThat(planner.seen)
+                    .as("the draft is asked for by its plan's id")
+                    .anyMatch(
+                            line -> line.startsWith("planner GET /projects/p/plans/plan-1/draft "));
+            assertThat(result(ran.answers.get(1)).get("isError"))
+                    .as("the refusal is a tool error")
+                    .isEqualTo(true);
+            assertThat(result(ran.answers.get(1)).get("structuredContent"))
+                    .as("named PlansNeedHomeserver, with its status and the planner's words")
+                    .isEqualTo(
+                            Json.parseDecimals(
+                                    "{\"error\":\"PlansNeedHomeserver\",\"parameters\":{\"status\":403,\"body\":"
+                                            + missing
+                                            + "}}"));
+        }
+    }
+
+    // Harm: the one read whose path takes nothing is refused for a missing project, or is sent to a
+    // project's path, so the person's agent never sees the plans of all projects.
+    @Test
+    void thePlansOfEveryProjectAreReadWithoutAnArgument() throws Exception {
+        try (StandInPlanner planner = new StandInPlanner(parent)) {
+            planner.openApi = description();
+            planner.body = "{\"plans\":[]}";
+            final Ran ran =
+                    run(
+                            planner.runtime(),
+                            request(
+                                    1,
+                                    "tools/call",
+                                    Map.of("name", "listPlans", "arguments", Map.of())));
+
+            assertThat(result(ran.answers.get(0)).get("structuredContent"))
+                    .as("the planner's answer: %s", ran.err)
+                    .isEqualTo(Map.of("plans", List.of()));
+            assertThat(planner.seen)
+                    .as("asked at the one path that names no project")
+                    .anyMatch(line -> line.startsWith("planner GET /plans "));
+        }
+    }
+
     private static Map<String, Object> events(int since) {
-        return Map.of("name", "getPlanEvents", "arguments", Map.of("project", "p", "since", since));
+        return Map.of(
+                "name",
+                "getPlanEvents",
+                "arguments",
+                Map.of("project", "p", "plan", "mock-plan", "since", since));
     }
 
     // Harm: an agent told a timeout or a bare failure while the Porelo-Vault is locked retries
@@ -342,7 +422,7 @@ class PlannerCommandTest {
                 }
             }
         }
-        assertThat(meant).as("the fixture marks operations for agents").hasSize(37);
+        assertThat(meant).as("the fixture marks operations for agents").hasSize(40);
         return meant;
     }
 
