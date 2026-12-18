@@ -239,10 +239,31 @@ whether the write stood and the planner settled it itself; a save that was held 
 {
   "id": "3f2b8c1e-9a4d-4e6f-b1c2-7d8e9f0a1b2c",
   "state": "SAVED",
+  "ending": "SAVED",
   "revision": "rev-15",
   "items": ["EX1"]
 }
 ```
+
+Beside the state, `ending` says how the save ended, or that it waits for the tracker, and with it what the agent does
+next:
+
+| `ending` | `state` | What it means | What the agent does |
+|---|---|---|---|
+| `SAVED` | `SAVED` | The save is written. | It goes on. |
+| `NEEDLESS` | `SAVED` | Nothing was left to write. | It goes on. |
+| `REFUSED` | `HELD` | The save was refused, and nothing of what was refused was written. Nobody is asked to decide on it. | It reads the reason and the board, corrects the save and sends what is missing as a new one, with a new `requestKey` where it gives one: the old key answers as the first call did and sends nothing. |
+| `UNKNOWN` | `HELD` | The save may have been written. The planner reads the board again by itself to tell. | It never takes the save as not saved and does not send it again. It asks `getSave` again later. |
+| `HELD` | `HELD` | The save waits for your decision in the Porelo window. | It does not send the save again. |
+| `NOT_SENT` | not ended yet | The save waits until the tracker can be reached again. | It asks `getSave` again later. |
+
+Every save in state `HELD` carries its `reason`. Without an `ending`, the state decides:
+
+- `QUEUED` or `SAVING`: the save waits for its turn or is being written. The agent asks again later.
+- `HELD`: the save stopped part way, and more of it may be written than `items` names. The agent reads the board before
+  it sends anything again.
+
+An agent treats a name it does not know as no `ending`.
 
 ## You want to add a new issue and check board rules
 
@@ -581,7 +602,7 @@ These tools read and change issues and stories.
 | `listBreaches` | List current breaches of the board's story rules. |
 | `searchItems` | Find stories and issues whose title or text contains all given words. |
 | `moveIssues` | Move multiple issues to target states, queuing every move the rules allow. |
-| `getSave` | Read whether a queued save was saved, with its revision, or held, and why. |
+| `getSave` | Read whether a queued save was saved, with its revision, refused or held, and why. |
 | `applyBoardChange` | Create new issues and update existing ones in one batch call. |
 | `setFieldsOfMany` | Update priority, size, and story across multiple issues and stories at once. |
 | `queryTracker` | Ask the board a question over its views: issues, stories, blockers and breaches. |

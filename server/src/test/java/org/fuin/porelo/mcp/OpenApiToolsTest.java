@@ -303,8 +303,18 @@ class OpenApiToolsTest {
                 .containsExactlyInAnyOrder("id", "state", "items");
         assertThat(object(state.get("properties")))
                 .as(
-                        "the revision once saved, its note when the planner ended it, the reason once held")
-                .containsOnlyKeys("id", "state", "revision", "reason", "note", "items");
+                        "how the save ended, the revision once saved, its note when the planner"
+                                + " ended it, the reason once held")
+                .containsOnlyKeys("id", "state", "ending", "revision", "reason", "note", "items");
+        Map<String, Object> ending = member(save.outputSchema(), state, "ending");
+        Map<String, Object> named =
+                ending.get("allOf") instanceof List<?> all && all.size() == 1
+                        ? resolve(save.outputSchema(), object(all.getFirst()))
+                        : ending;
+        assertThat(list(named.get("enum")))
+                .as("the endings doc/planner-mcp.md says what to do after, none missing there")
+                .containsExactlyInAnyOrder(
+                        "SAVED", "NEEDLESS", "REFUSED", "UNKNOWN", "HELD", "NOT_SENT");
     }
 
     // Harm: an agent's client refuses a story's id in a move before the planner can judge it.
