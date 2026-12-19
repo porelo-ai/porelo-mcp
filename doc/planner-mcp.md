@@ -361,7 +361,15 @@ answer:
 The same key with any other content, or from another caller, is the planner's refusal `RequestKeyReused` with status
 409, and nothing is written. So is a key whose save the planner no longer keeps; then the agent reads the board before
 it sends anything again. `confirm` is content too, so a call sent again with it takes a new key. A save that
-carried no key is not sent again before the agent has read what the board holds.
+carried no key and whose answer was lost is not sent again before the agent has read what the board holds.
+
+When the planner cannot read or write its own files for the saves, a call that needs them is refused as
+`SavesUnavailable` with status 503. Its `reason` says why, and `nothingSaved` tells the agent how to go on:
+
+| `nothingSaved` | What it means | What the agent does |
+|---|---|---|
+| `true` | Nothing of the call was written or will be, and a `requestKey` it carried is free. | It may send the same call again, with the same key where it carried one. |
+| `false` | The save may be written, or may still be. | It asks `getSave` with the key, or reads the items where the call carried none, before it sends anything again. |
 
 To ask what became of a save without sending it again, the agent calls `getSave` with the key in place of the save's
 id:
