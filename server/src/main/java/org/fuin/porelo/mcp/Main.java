@@ -37,6 +37,12 @@ public final class Main {
      * @param args The arguments.
      */
     public static void main(String[] args) {
+        // In a native image a virtual thread waiting on a socket can hang for good when the JDK's
+        // poller starts meanwhile (oracle/graal#15051); pollers on ordinary threads do not. Goes
+        // with a GraalVM that has it repaired.
+        if (System.getProperty("jdk.pollerMode") == null) {
+            System.setProperty("jdk.pollerMode", "1");
+        }
         System.exit(run(args, System.in, System.out, System.err, System.getenv()));
     }
 

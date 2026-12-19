@@ -1,0 +1,2 @@
+title: 'A connection or tool call that reaches porelo-mcp as it starts no longer hangs: in the native executable, waiting on a socket could miss its wake-up for good while the runtime''s poller started, in serve, tasks and planner alike.'
+type: fixed

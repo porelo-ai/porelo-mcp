@@ -190,6 +190,70 @@ class NativeServeIT {
         }
     }
 
+    // Harm: a connection that arrives as the server starts and is never answered, since the JDK's
+    // default poller can lose a wake-up in a native image.
+    @Test
+    void connectionsAreWaitedForByPollersOnOrdinaryThreads() throws Exception {
+        try (var daemon = new StandInDaemon(directory, StandInDaemon.tasks1(), Map.of())) {
+            Path mcp = Files.createDirectory(directory.resolve("mcp"));
+            Files.setPosixFilePermissions(mcp, PosixFilePermissions.fromString("rwx------"));
+            Path socket = mcp.resolve("t.sock");
+            Process process =
+                    new ProcessBuilder(
+                                    executable(),
+                                    "serve",
+                                    "--task",
+                                    "porelo-walk357_t-1",
+                                    "--socket",
+                                    socket.toString(),
+                                    "--daemon-socket",
+                                    daemon.socket().toString())
+                            .start();
+            try (OutputStream in = process.getOutputStream()) {
+                in.write((McpHttpServerTest.TOKEN + "\n").getBytes(StandardCharsets.US_ASCII));
+            }
+            try (SocketChannel silent = SocketChannel.open(StandardProtocolFamily.UNIX)) {
+                new ServeCommandTest.Started(process).awaitReady();
+
+                // Sends nothing, so its thread waits in the poller.
+                silent.connect(UnixDomainSocketAddress.of(socket));
+
+                assertThat(pollers(process))
+                        .as("the threads that wait for the sockets")
+                        .anyMatch(name -> name.startsWith("Read-Poller"))
+                        .noneMatch(name -> name.startsWith("MasterPoller"));
+            } finally {
+                process.destroyForcibly();
+            }
+        }
+    }
+
+    /**
+     * The process's poller threads by the kernel's names, once the one for reads or a master runs.
+     */
+    private static List<String> pollers(Process process) throws Exception {
+        long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+        List<String> names = List.of();
+        while (System.nanoTime() < end) {
+            names = new java.util.ArrayList<>();
+            try (var threads =
+                    Files.newDirectoryStream(Path.of("/proc/" + process.pid() + "/task"))) {
+                for (Path thread : threads) {
+                    try {
+                        names.add(Files.readString(thread.resolve("comm")).strip());
+                    } catch (java.io.IOException ex) {
+                        // The thread ended between the listing and the look at it.
+                    }
+                }
+            }
+            if (names.stream().anyMatch(name -> name.matches("(Read-|Master)Poller.*"))) {
+                return names;
+            }
+            Thread.sleep(20);
+        }
+        return names;
+    }
+
     private static String executable() {
         return System.getProperty("mcp.executable");
     }
