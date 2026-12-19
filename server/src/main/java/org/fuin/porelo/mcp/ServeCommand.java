@@ -19,6 +19,12 @@ final class ServeCommand {
     /** How long one connection may take, head and body, before the services factor. */
     private static final Duration DEADLINE = Duration.ofSeconds(30);
 
+    /**
+     * How long a stop waits for answers under way, before the machines factor: well below the ten
+     * seconds porelod gives the process to exit, by the same factor.
+     */
+    private static final Duration PATIENCE = Duration.ofSeconds(2);
+
     private ServeCommand() {}
 
     /** Serves one task's MCP socket, as the daemon starts it. */
@@ -110,6 +116,7 @@ final class ServeCommand {
                             new McpSession(toolbox, Commands.version()),
                             McpHttpServer.sameUserAs(SocketPlace.check(socket)),
                             arguments.limits().services(DEADLINE),
+                            arguments.limits().machines(PATIENCE),
                             task,
                             err);
         } catch (StartRefused ex) {

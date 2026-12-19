@@ -1,0 +1,2 @@
+title: 'porelo-mcp serve ends on every SIGTERM: on a busy machine a stop could leave the process running, waiting for a connection on a socket whose path was already gone. An answer being written when the stop comes is written whole, for at most two seconds times the machines factor, where it was cut off before.'
+type: fixed

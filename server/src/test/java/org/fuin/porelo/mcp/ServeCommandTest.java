@@ -147,6 +147,62 @@ class ServeCommandTest {
         }
     }
 
+    // Harm: an agent that reads half an answer, and cannot tell what its call did, because the task
+    // was stopped just then.
+    @Test
+    @org.junit.jupiter.api.Timeout(60)
+    void anAnswerUnderWayWhenTheStopComesIsStillWrittenWhole() throws Exception {
+        // Larger than a socket's buffer, so the server still writes while its client reads.
+        String large = "x".repeat(1_000_000);
+        Map<String, org.fuin.porelo.wire.varlink.VarlinkServer.Method> methods =
+                Map.of(
+                        "List",
+                        (caller, parameters, replies) ->
+                                replies.last(
+                                        Map.of(
+                                                "tasks",
+                                                List.of(Map.of("name", large)),
+                                                "unrecognized",
+                                                List.of())));
+        try (var daemon = new StandInDaemon(directory, StandInDaemon.tasks1(), methods);
+                var client =
+                        java.nio.channels.SocketChannel.open(
+                                java.net.StandardProtocolFamily.UNIX)) {
+            Path socket = mcpDirectory().resolve("t.sock");
+            Started started = start(socket, daemon.socket(), TOKEN + "\n");
+            started.awaitReady();
+            client.connect(java.net.UnixDomainSocketAddress.of(socket));
+            String call =
+                    "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\","
+                            + "\"params\":{\"name\":\"List\",\"arguments\":{}}}";
+            client.write(
+                    java.nio.ByteBuffer.wrap(
+                            McpHttpServerTest.post(call, "Bearer " + TOKEN)
+                                    .getBytes(StandardCharsets.UTF_8)));
+            java.io.InputStream in = java.nio.channels.Channels.newInputStream(client);
+            int first = in.read();
+            started.process.destroy();
+            // A process that does not wait for its answer is gone by now, and the rest with it.
+            assertThat(started.process.waitFor(500, TimeUnit.MILLISECONDS))
+                    .as("exited while its answer was still being read")
+                    .isFalse();
+            String answer = (char) first + new String(in.readAllBytes(), StandardCharsets.UTF_8);
+
+            int body = answer.indexOf("\r\n\r\n") + 4;
+            var length =
+                    java.util.regex.Pattern.compile("Content-Length: (\\d+)\r\n").matcher(answer);
+            assertThat(length.find()).as("the answer says its length").isTrue();
+            assertThat(Integer.parseInt(length.group(1)))
+                    .as("the answer holds the daemon's reply")
+                    .isGreaterThan(large.length());
+            assertThat(answer.length() - body)
+                    .as("every byte the answer announced")
+                    .isEqualTo(Integer.parseInt(length.group(1)));
+            assertThat(started.process.waitFor(20, TimeUnit.SECONDS)).as("it exits").isTrue();
+            assertThat(started.process.exitValue()).as("stopped on SIGTERM").isEqualTo(0);
+        }
+    }
+
     // Harm: a slow network met only by a new build, because the services factor porelod hands on
     // never reaches the connection's deadline.
     @Test

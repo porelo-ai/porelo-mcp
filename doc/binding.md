@@ -132,7 +132,9 @@ a client can tell which build it talks to.
 
 - `porelo-mcp` prints `ready` on standard output once it listens, and logs on standard error. `porelod` waits for that
   line, as it does for the gate.
-- On `SIGTERM` or `SIGINT` it closes `--socket` and removes the path it bound itself, never a path it found.
+- On `SIGTERM` or `SIGINT` it closes `--socket` and removes the path it bound itself, never a path it found. A call the
+  daemon still works on is cancelled. An answer being written is still written whole: the process waits for its
+  connections, at most 2 seconds times the `machines` factor, and then exits.
 - Exit codes:
 
   | Code | Meaning | `task status` shows |

@@ -7,6 +7,9 @@ import java.net.StandardProtocolFamily;
 import java.net.UnixDomainSocketAddress;
 import java.nio.channels.Channels;
 import java.nio.channels.ClosedChannelException;
+import java.nio.channels.ClosedSelectorException;
+import java.nio.channels.SelectionKey;
+import java.nio.channels.Selector;
 import java.nio.channels.ServerSocketChannel;
 import java.nio.channels.SocketChannel;
 import java.nio.file.Files;
@@ -17,6 +20,7 @@ import java.time.Duration;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
+import org.jspecify.annotations.Nullable;
 
 /**
  * MCP streamable HTTP on a Unix socket, for one task: one request per connection, each connection
@@ -32,9 +36,11 @@ public final class McpHttpServer implements AutoCloseable {
     private final McpEndpoint endpoint;
     private final Predicate<SocketChannel> peer;
     private final Duration deadline;
+    private final Duration patience;
     private final String task;
     private final PrintStream err;
     private final ServerSocketChannel channel;
+    private final Selector selector;
     private final java.util.concurrent.ScheduledThreadPoolExecutor closer;
     private final java.util.concurrent.Semaphore places =
             new java.util.concurrent.Semaphore(MAX_CONNECTIONS);
@@ -54,6 +60,7 @@ public final class McpHttpServer implements AutoCloseable {
      * @param session What answers the messages.
      * @param peer Whether a connected peer is the person's own user.
      * @param deadline How long one connection may take, head and body.
+     * @param patience How long {@link #serve()} waits, once closed, for answers under way.
      * @param task The task's name, for the lines on standard error.
      * @param err Where a connection that failed by a fault of porelo-mcp's own is named.
      * @throws IOException When the socket cannot be bound or its mode set; nothing is left bound.
@@ -64,6 +71,7 @@ public final class McpHttpServer implements AutoCloseable {
             McpSession session,
             Predicate<SocketChannel> peer,
             Duration deadline,
+            Duration patience,
             String task,
             PrintStream err)
             throws IOException {
@@ -71,6 +79,7 @@ public final class McpHttpServer implements AutoCloseable {
         this.endpoint = new McpEndpoint(token::accepts, session, streaming);
         this.peer = peer;
         this.deadline = deadline;
+        this.patience = patience;
         this.task = task;
         this.err = err;
         this.closer =
@@ -79,12 +88,16 @@ public final class McpHttpServer implements AutoCloseable {
                         work -> Thread.ofPlatform().daemon().name("mcp-deadline").unstarted(work));
         // A finished connection's deadline leaves the queue at once, not when it would have run.
         closer.setRemoveOnCancelPolicy(true);
+        this.selector = Selector.open();
         this.channel = ServerSocketChannel.open(StandardProtocolFamily.UNIX);
         try {
+            channel.configureBlocking(false);
+            channel.register(selector, SelectionKey.OP_ACCEPT);
             channel.bind(UnixDomainSocketAddress.of(socket));
         } catch (IOException ex) {
             // The path was not bound, so it is not this server's to remove.
             channel.close();
+            selector.close();
             closer.shutdownNow();
             throw ex;
         }
@@ -115,11 +128,25 @@ public final class McpHttpServer implements AutoCloseable {
     }
 
     /**
-     * Accepts connections until closed, each served on a thread of its own.
+     * Accepts connections until closed, each served on a thread of its own, then waits a bounded
+     * time for the answers under way, which end with the process.
      *
      * @throws IOException When accepting fails while not closed.
      */
     public void serve() throws IOException {
+        try {
+            accepting();
+            // Every place free: no connection is being served any more.
+            places.tryAcquire(MAX_CONNECTIONS, patience.toMillis(), TimeUnit.MILLISECONDS);
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+        } finally {
+            // Only now: an answer under way still sets its deadline.
+            closer.shutdownNow();
+        }
+    }
+
+    private void accepting() throws IOException {
         while (!closed) {
             try {
                 // Waits for a free place, looking up now and then to see whether it was closed.
@@ -132,7 +159,7 @@ public final class McpHttpServer implements AutoCloseable {
             }
             final SocketChannel client;
             try {
-                client = channel.accept();
+                client = next();
             } catch (IOException ex) {
                 places.release();
                 if (closed) {
@@ -140,8 +167,38 @@ public final class McpHttpServer implements AutoCloseable {
                 }
                 throw ex;
             }
+            if (client == null) {
+                places.release();
+                return;
+            }
             Thread.ofVirtual().name("mcp-connection").start(() -> handle(client));
         }
+    }
+
+    /**
+     * Waits for the next connection by the selector, whose wake-up is kept when it comes first. A
+     * blocked accept can miss the close that should end it, and the process then never exits.
+     *
+     * @return The connection; {@code null} once closed or interrupted.
+     */
+    private @Nullable SocketChannel next() throws IOException {
+        try {
+            while (!closed) {
+                selector.select();
+                if (closed || Thread.currentThread().isInterrupted()) {
+                    // An interrupted thread's select no longer waits, so it would only spin.
+                    return null;
+                }
+                selector.selectedKeys().clear();
+                final SocketChannel client = channel.accept();
+                if (client != null) {
+                    return client;
+                }
+            }
+        } catch (ClosedSelectorException ex) {
+            // Closed between the look at it and the wait.
+        }
+        return null;
     }
 
     private void handle(SocketChannel client) {
@@ -269,7 +326,8 @@ public final class McpHttpServer implements AutoCloseable {
         }
         closed = true;
         streaming.shut();
-        // The path goes first, so serve() cannot return - and the process exit - before it is gone.
+        // The path goes before serve() is woken. One that returns sooner, having seen the mark,
+        // closes too before the process exits, and waits here until the path is gone.
         try {
             Files.deleteIfExists(socket);
         } catch (IOException ex) {
@@ -280,6 +338,11 @@ public final class McpHttpServer implements AutoCloseable {
         } catch (IOException ex) {
             // Closing is all that is left to do.
         }
-        closer.shutdownNow();
+        try {
+            // Wakes serve(), and lets go of the channel's descriptor.
+            selector.close();
+        } catch (IOException ex) {
+            // Closing is all that is left to do.
+        }
     }
 }

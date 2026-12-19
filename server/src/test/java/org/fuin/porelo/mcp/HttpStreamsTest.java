@@ -435,6 +435,7 @@ class HttpStreamsTest {
                         session,
                         client -> true,
                         Duration.ofMillis(800),
+                        McpHttpServerTest.PATIENCE,
                         "t-1",
                         new java.io.PrintStream(java.io.OutputStream.nullOutputStream()));
         serving =

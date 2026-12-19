@@ -30,6 +30,9 @@ class McpHttpServerTest {
     static final String TOKEN = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     static final String LIST = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}";
 
+    /** How long a stopped server waits for its connections. */
+    static final Duration PATIENCE = Duration.ofMillis(300);
+
     @TempDir Path directory;
 
     private Path socket;
@@ -78,6 +81,7 @@ class McpHttpServerTest {
                         session,
                         client -> peerIsOwnUser.get(),
                         Duration.ofMillis(800),
+                        PATIENCE,
                         "t-1",
                         err);
         serving =
@@ -688,6 +692,30 @@ class McpHttpServerTest {
         }
     }
 
+    // Harm: a task that cannot be stopped, because one client connected and never sent its request.
+    @Test
+    @org.junit.jupiter.api.Timeout(20)
+    void aStopWaitsNoLongerThanItsPatienceForAClientThatSendsNothing() throws Exception {
+        try (Running stalled =
+                        running(
+                                directory.resolve("stalled.sock"),
+                                client -> true,
+                                Duration.ofSeconds(30));
+                SocketChannel client = SocketChannel.open(StandardProtocolFamily.UNIX)) {
+            client.connect(UnixDomainSocketAddress.of(stalled.socket()));
+            while (stalled.server().freePlaces() > McpHttpServer.MAX_CONNECTIONS - 2) {
+                Thread.sleep(5);
+            }
+
+            stalled.server().close();
+            stalled.thread().join(5_000);
+
+            assertThat(stalled.thread().isAlive())
+                    .as("still waiting, long before the connection's 30 s deadline")
+                    .isFalse();
+        }
+    }
+
     // Harm: the kernel's peer check passing another user, which no stand-in predicate would show.
     @Test
     void theKernelsPeerCheckAnswersTheOwnerAndNoOtherUser() throws Exception {
@@ -756,7 +784,8 @@ class McpHttpServerTest {
                             return Map.of();
                         },
                         "0");
-        McpHttpServer started = new McpHttpServer(at, token, session, peer, deadline, "t-1", err);
+        McpHttpServer started =
+                new McpHttpServer(at, token, session, peer, deadline, PATIENCE, "t-1", err);
         Thread thread =
                 Thread.ofPlatform()
                         .daemon()
