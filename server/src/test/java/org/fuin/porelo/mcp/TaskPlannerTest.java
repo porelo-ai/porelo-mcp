@@ -246,7 +246,7 @@ class TaskPlannerTest {
                                         Map.of("story", "story-a", "project", "other"))));
 
         assertThat(tools)
-                .as("the daemon's tools and the planner's 42")
+                .as("the daemon's tools and the planner's 43")
                 .anyMatch(tool -> tool.get("name").equals("getStory"))
                 .anyMatch(tool -> tool.get("name").equals("Start"));
         java.util.Set<String> daemons =
@@ -259,8 +259,8 @@ class TaskPlannerTest {
         List<Map<?, ?>> planned =
                 tools.stream().filter(tool -> !daemons.contains(tool.get("name"))).toList();
         assertThat(planned)
-                .as("the planner's 42 operations whose path names a project")
-                .hasSize(42)
+                .as("the planner's 43 operations whose path names a project")
+                .hasSize(43)
                 .noneMatch(tool -> tool.get("name").equals("listPlans"));
         assertThat(planned)
                 .as("no planner tool's arguments name a project")

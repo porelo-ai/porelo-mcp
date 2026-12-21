@@ -632,6 +632,7 @@ issue's work, and `getProjectWork` both for the whole project.
 | `listPlans` | List every plan of every project, drafts among them; not offered to a task. |
 | `getProjectPlans` | List the project's plans, drafts among them. |
 | `getDraft` | Read a draft: its issues, its open checks, and its plan placed in time. |
+| `getAnalysis` | Read an analysis with its agents, points and questions. |
 | `getPlan` | Read one plan: bounds, stories with baselines and forecast ends, and optionally placements. |
 | `getPlanEvents` | Read one plan's events from a revision on, page by page. |
 | `previewPlan` | Preview a running plan under given inputs, which writes nothing. |
