@@ -512,6 +512,100 @@ A revision the planner no longer keeps is never an empty page: it is the planner
 An agent in a Porelo task reads the plan the same way through its task socket, without naming the project: its
 calls go to its own task's project. `listPlans` reads the plans of every project, so a task is not offered it.
 
+## You want your agent to tell you what happened under a plan
+
+You ask your agent: "What happened under the plan of project `example` since I last looked?"
+
+The agent calls `getPlanReport`. Without `since` the report starts after the revision you last marked as read in the
+Porelo window, or at the plan's start while you marked none:
+
+```json
+{
+  "project": "example",
+  "plan": "plan-20261210-1"
+}
+```
+
+The planner answers the plan's events that belong to a group, each under it, such as `DECISION`, `LEFT_FOR_PERSON` or
+`LANDED`. The last page also holds the tokens used, where they are known whole, and each story's ends:
+
+```json
+{
+  "since": 8,
+  "sinceAt": "2026-12-10T21:40:00Z",
+  "revision": 10,
+  "readTo": 7,
+  "entries": [
+    {
+      "group": "LANDED",
+      "event": {
+        "revision": 9,
+        "at": "2026-12-11T00:20:00Z",
+        "kind": "WORK_LANDED",
+        "maker": { "kind": "PLANNER" },
+        "reason": { "code": "WORK_LANDED", "text": "An offer's work landed." },
+        "subject": "7d1f4c52-0b1e-4f6a-9a57-2c1f0e6b8d34",
+        "change": { "offer": "7d1f4c52-0b1e-4f6a-9a57-2c1f0e6b8d34", "story": "ST1" }
+      }
+    }
+  ],
+  "tokensUsed": 84000000,
+  "stories": [
+    {
+      "story": "ST1",
+      "baseline": { "at": "2026-12-10T18:28:00Z", "end": "2026-12-11T00:30:00Z" },
+      "endByEstimates": "2026-12-11T00:20:00Z",
+      "milestones": ["JOINED", "TASK_STARTED", "WORK_LANDED"]
+    }
+  ]
+}
+```
+
+- **Pages**: a page that is not the last names `next`, which the agent passes as `since`. A revision no longer kept is
+  the refusal `RevisionGone`, as for `getPlanEvents`.
+- **Your mark stays**: reading the report never marks it as read. Only you do that, in the Porelo window.
+- **In a Porelo task**: without `since` the report starts at the plan's start, never at your mark.
+
+## You want your agent to compare the variants of a plan
+
+A variant is a named set of a plan's inputs that you kept in the Porelo window, with the ends it gave each story then.
+It is no plan: nothing of it runs. Keeping, removing and taking over a variant stay yours, and are no tools.
+
+You ask your agent: "Which variant of the plan in project `example` ends story `ST1` first?" The agent calls
+`getVariants`:
+
+```json
+{
+  "project": "example",
+  "plan": "plan-20261210-1"
+}
+```
+
+The planner answers the variants ordered by name, here without the estimates and the calibration each also carries:
+
+```json
+{
+  "variants": [
+    {
+      "name": "Two at once",
+      "at": "2026-12-10T19:05:00Z",
+      "revision": 3,
+      "inputs": {
+        "issueOrder": ["EX1"],
+        "wip": 2,
+        "end": "2026-12-11T06:28:00Z",
+        "usage": { "tokens": 600000000 }
+      },
+      "ends": [{ "story": "ST1", "endByEstimates": "2026-12-10T23:30:00Z" }]
+    }
+  ]
+}
+```
+
+A page that is not the last names `next`, the name the agent passes as `after`. The ends are those of the time the
+variant was kept; for what it gives now, the agent passes the variant's `inputs` to `previewPlan`, with the plan's
+revision in `seen`. A plan that ended has no variants and answers an empty list.
+
 ## You want your agent to check a draft before you release it
 
 You ask your agent: "What keeps the draft in project `example` from being released, and when would its work end?"
@@ -635,4 +729,6 @@ issue's work, and `getProjectWork` both for the whole project.
 | `getAnalysis` | Read an analysis with its agents, points and questions. |
 | `getPlan` | Read one plan: bounds, stories with baselines and forecast ends, and optionally placements. |
 | `getPlanEvents` | Read one plan's events from a revision on, page by page. |
+| `getPlanReport` | Read what happened under one plan, grouped, with its usage and ends. |
+| `getVariants` | Read the variants the person kept of a plan, each with its inputs and ends. |
 | `previewPlan` | Preview a running plan under given inputs, which writes nothing. |
