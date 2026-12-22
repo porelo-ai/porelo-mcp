@@ -12,8 +12,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import org.fuin.porelo.wire.Json;
-import org.fuin.porelo.wire.varlink.VarlinkException;
+import org.fuin.porelo.contracts.base.Json;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -178,12 +177,12 @@ class PlannerDaemonTest {
         assertThatThrownBy(() -> daemon(planner).call("read", Map.of("id", "one")))
                 .as("the problem becomes a named tool error")
                 .isInstanceOfSatisfying(
-                        VarlinkException.class,
+                        CallFailed.class,
                         error -> {
-                            assertThat(error.getErrorName())
+                            assertThat(error.refusal())
                                     .as("the planner's title")
                                     .isEqualTo("Revision changed");
-                            assertThat(error.getParameters())
+                            assertThat(error.parameters())
                                     .as("status and problem without filtering")
                                     .isEqualTo(
                                             Map.of(
@@ -204,9 +203,9 @@ class PlannerDaemonTest {
         assertThatThrownBy(() -> daemon(planner).call("read", Map.of("id", "one")))
                 .as("the wait the planner asked for reaches the agent")
                 .isInstanceOfSatisfying(
-                        VarlinkException.class,
+                        CallFailed.class,
                         error ->
-                                assertThat(error.getParameters())
+                                assertThat(error.parameters())
                                         .as("status, body and the seconds to wait")
                                         .isEqualTo(
                                                 Map.of(
@@ -228,19 +227,19 @@ class PlannerDaemonTest {
         assertThatThrownBy(() -> daemon(planner).call("read", Map.of("id", "one")))
                 .as("fallback errors still carry the complete body")
                 .isInstanceOfSatisfying(
-                        VarlinkException.class,
+                        CallFailed.class,
                         error -> {
-                            assertThat(error.getErrorName())
+                            assertThat(error.refusal())
                                     .as("status fallback")
                                     .isEqualTo("HttpStatus500");
-                            assertThat(error.getParameters())
+                            assertThat(error.parameters())
                                     .as("the error's status")
                                     .containsEntry("status", 500);
                             Object expected =
                                     body.equals("upstream failed\n")
                                             ? body
                                             : Json.parseDecimals(body);
-                            assertThat(object(error.getParameters()).get("body"))
+                            assertThat(object(error.parameters()).get("body"))
                                     .as("JSON or text remains intact")
                                     .isEqualTo(expected);
                         });
@@ -257,9 +256,9 @@ class PlannerDaemonTest {
         assertThatThrownBy(() -> daemon(planner).call("read", Map.of("id", "one")))
                 .as("transport failures become internal MCP errors")
                 .isInstanceOfSatisfying(
-                        VarlinkException.class,
+                        CallFailed.class,
                         error -> {
-                            assertThat(error.getErrorName()).as("no tool refusal name").isNull();
+                            assertThat(error.refusal()).as("no tool refusal name").isNull();
                             assertThat(error)
                                     .as("reason, words and original cause")
                                     .hasMessage("NOT_RUNNING: no planner runs: absent")
@@ -295,12 +294,12 @@ class PlannerDaemonTest {
         assertThatThrownBy(() -> daemon.call("listIssues", Map.of("project", "sample")))
                 .as("listIssues without its required story filter")
                 .isInstanceOfSatisfying(
-                        VarlinkException.class,
+                        CallFailed.class,
                         error -> {
-                            assertThat(error.getErrorName())
+                            assertThat(error.refusal())
                                     .as("a local argument refusal")
                                     .isEqualTo("InvalidArgument");
-                            assertThat(error.getParameters())
+                            assertThat(error.parameters())
                                     .as("the missing argument named")
                                     .containsEntry("argument", "story")
                                     .containsKey("why");
@@ -312,12 +311,12 @@ class PlannerDaemonTest {
                                         Map.of("project", "sample", "story", "porelo-project#386")))
                 .as("setStoryText without its required body")
                 .isInstanceOfSatisfying(
-                        VarlinkException.class,
+                        CallFailed.class,
                         error -> {
-                            assertThat(error.getErrorName())
+                            assertThat(error.refusal())
                                     .as("a local argument refusal")
                                     .isEqualTo("InvalidArgument");
-                            assertThat(error.getParameters())
+                            assertThat(error.parameters())
                                     .as("the missing body named")
                                     .containsEntry("argument", "body")
                                     .containsKey("why");
@@ -328,9 +327,9 @@ class PlannerDaemonTest {
         assertThatThrownBy(() -> daemon.call("listIssues", nullStory))
                 .as("a required query argument given as null")
                 .isInstanceOfSatisfying(
-                        VarlinkException.class,
+                        CallFailed.class,
                         error ->
-                                assertThat(error.getParameters())
+                                assertThat(error.parameters())
                                         .as("the null argument named")
                                         .containsEntry("argument", "story"));
         assertThat(planner.requests).as("nothing reaches the planner").isEmpty();
@@ -354,7 +353,7 @@ class PlannerDaemonTest {
                 new PlannerDaemon(planner, OpenApiTools.of(Json.write(OpenApiToolsTest.fixture())));
         assertThatThrownBy(() -> daemon.call("getRun", Map.of()))
                 .as("only offered operations can be called")
-                .isInstanceOf(VarlinkException.class);
+                .isInstanceOf(CallFailed.class);
         assertThat(planner.requests).as("no request for an excluded operation").isEmpty();
     }
 
@@ -395,12 +394,12 @@ class PlannerDaemonTest {
         assertThatThrownBy(() -> real(planner).call("setStoryText", args))
                 .as("the planner's refusal, unchanged")
                 .isInstanceOfSatisfying(
-                        VarlinkException.class,
+                        CallFailed.class,
                         error -> {
-                            assertThat(error.getErrorName())
+                            assertThat(error.refusal())
                                     .as("the refusal's name")
                                     .isEqualTo("EditNotAllowed");
-                            assertThat(error.getParameters())
+                            assertThat(error.parameters())
                                     .as("its status and every parameter")
                                     .isEqualTo(
                                             Map.of(
@@ -480,12 +479,12 @@ class PlannerDaemonTest {
                                                         "00000000-0000-4000-8000-0000000000ff")))
                 .as("the planner's refusal, unchanged")
                 .isInstanceOfSatisfying(
-                        VarlinkException.class,
+                        CallFailed.class,
                         error -> {
-                            assertThat(error.getErrorName())
+                            assertThat(error.refusal())
                                     .as("the refusal's name")
                                     .isEqualTo("NoSuchSave");
-                            assertThat(error.getParameters())
+                            assertThat(error.parameters())
                                     .as("its status and every parameter")
                                     .isEqualTo(
                                             Map.of(
@@ -539,12 +538,12 @@ class PlannerDaemonTest {
                                                         "porelo-project#386")))
                 .as("the planner's refusal, unchanged")
                 .isInstanceOfSatisfying(
-                        VarlinkException.class,
+                        CallFailed.class,
                         error -> {
-                            assertThat(error.getErrorName())
+                            assertThat(error.refusal())
                                     .as("the refusal's name")
                                     .isEqualTo("NotOffered");
-                            assertThat(error.getParameters())
+                            assertThat(error.parameters())
                                     .as("its status and every parameter")
                                     .isEqualTo(
                                             Map.of(
@@ -573,12 +572,12 @@ class PlannerDaemonTest {
         assertThatThrownBy(() -> daemon.call("read", args))
                 .as("argument %s cannot be sent", argument)
                 .isInstanceOfSatisfying(
-                        VarlinkException.class,
+                        CallFailed.class,
                         error -> {
-                            assertThat(error.getErrorName())
+                            assertThat(error.refusal())
                                     .as("a local argument refusal")
                                     .isEqualTo("InvalidArgument");
-                            assertThat(error.getParameters())
+                            assertThat(error.parameters())
                                     .as("the offending argument")
                                     .containsEntry("argument", argument)
                                     .containsKey("why");

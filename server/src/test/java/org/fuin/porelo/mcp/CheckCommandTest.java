@@ -24,7 +24,7 @@ class CheckCommandTest {
     // Harm: a person told the tools work when the daemon gives others, or none.
     @Test
     void againstTheDaemonItPrintsItsVersionAndExactlyTheMethodsMarkedForAgents() throws Exception {
-        String description = StandInDaemon.tasks1Meant("Stop", "Watch");
+        String description = StandInDaemon.meant("Stop", "Watch");
         try (var daemon = new StandInDaemon(directory, description, Map.of())) {
             Ran ran = run(Map.of(), "--check", "--daemon-socket", daemon.socket().toString());
 
@@ -52,7 +52,7 @@ class CheckCommandTest {
         assertThat(ran.code).as("not reached").isEqualTo(3);
         assertThat(ran.err)
                 .as("names what it asked and where")
-                .contains("GetInfo")
+                .contains("GET /openapi")
                 .contains(missing.toString());
         assertThat(ran.out).as("nothing that reads as reached").isEmpty();
     }
@@ -61,12 +61,11 @@ class CheckCommandTest {
     @Test
     void aDescriptionThatDoesNotParseExitsThreeAndSaysSo() throws Exception {
         try (var daemon =
-                new StandInDaemon(
-                        directory, "interface org.fuin.porelo.Tasks1\nmethod Broken(", Map.of())) {
+                new StandInDaemon(directory, "{\"openapi\":\"3.1.0\",\"paths\":", Map.of())) {
             Ran ran = run(Map.of(), "--check", "--daemon-socket", daemon.socket().toString());
 
             assertThat(ran.code).as("not reached").isEqualTo(3);
-            assertThat(ran.err).as("says the description is broken").contains("does not parse");
+            assertThat(ran.err).as("says the description is broken").contains("is not porelod's");
             assertThat(ran.out).as("nothing that reads as reached").isEmpty();
         }
     }
@@ -88,7 +87,7 @@ class CheckCommandTest {
     void withoutASocketGivenItAsksTheDaemonsDefaultSocket() throws Exception {
         Path runtime = Files.createDirectory(directory.resolve("runtime"));
         Path porelo = Files.createDirectory(runtime.resolve("porelo"));
-        try (var daemon = new StandInDaemon(porelo, StandInDaemon.tasks1(), Map.of())) {
+        try (var daemon = new StandInDaemon(porelo, StandInDaemon.document(), Map.of())) {
             Files.move(daemon.socket(), porelo.resolve("porelod.sock"));
 
             Ran ran = run(Map.of("XDG_RUNTIME_DIR", runtime.toString()), "--check");
@@ -104,46 +103,79 @@ class CheckCommandTest {
 
     // Harm: "reached" said of a socket that answers, but is no Porelo daemon or names no version.
     @Test
-    void anotherInterfaceOrNoVersionIsNotReached() throws Exception {
+    void anotherDescriptionNoneOrNoVersionIsNotReached() throws Exception {
         Path one = Files.createDirectory(directory.resolve("other-interface"));
         Path two = Files.createDirectory(directory.resolve("no-version"));
-        Path three = Files.createDirectory(directory.resolve("no-tasks1"));
+        Path three = Files.createDirectory(directory.resolve("no-description"));
         try (var other =
                         new StandInDaemon(
-                                one, "interface org.example.Other1\nmethod X() -> ()\n", Map.of());
-                var blank =
-                        new StandInDaemon(
-                                two,
-                                "org.fuin.porelo.Tasks1",
-                                StandInDaemon.tasks1(),
-                                "",
-                                Map.of());
+                                one, "{\"openapi\":\"3.1.0\",\"info\":{},\"paths\":{}}", Map.of());
+                var blank = new StandInDaemon(two, StandInDaemon.document(), "", Map.of());
                 var elsewhere =
-                        new StandInDaemon(
-                                three,
-                                "org.example.Other1",
-                                "interface org.example.Other1\nmethod X() -> ()\n",
-                                "1",
-                                Map.of())) {
+                        org.fuin.porelo.contracts.http.standin.HttpStandIn.at(
+                                three.resolve("daemon.sock"))) {
             Ran otherRan = run(Map.of(), "--check", "--daemon-socket", other.socket().toString());
             Ran blankRan = run(Map.of(), "--check", "--daemon-socket", blank.socket().toString());
             Ran elsewhereRan =
                     run(Map.of(), "--check", "--daemon-socket", elsewhere.socket().toString());
 
-            assertThat(otherRan.code).as("a description of another interface").isEqualTo(3);
-            assertThat(otherRan.err)
-                    .as("names the interface it got")
-                    .contains("org.example.Other1");
+            assertThat(otherRan.code).as("a description of something else").isEqualTo(3);
+            assertThat(otherRan.err).as("says it is no porelod's").contains("describes no Info");
             assertThat(blankRan.code).as("a blank version").isEqualTo(3);
             assertThat(blankRan.err).as("says the version is missing").contains("version");
-            assertThat(elsewhereRan.code).as("a daemon without Tasks1").isEqualTo(3);
+            assertThat(elsewhereRan.code).as("a server without a description").isEqualTo(3);
             assertThat(elsewhereRan.err)
                     .as("names what it asked")
-                    .contains("GetInterfaceDescription")
-                    .contains("org.fuin.porelo.Tasks1");
+                    .contains("GET /openapi")
+                    .contains("404");
             for (Ran each : List.of(otherRan, blankRan, elsewhereRan)) {
                 assertThat(each.out).as("nothing that reads as reached").isEmpty();
             }
+        }
+    }
+
+    // Harm: "reached" said of a daemon that does not say which it is.
+    @Test
+    void anInfoThatIsRefusedOrBrokenIsNotReached() throws Exception {
+        Path one = Files.createDirectory(directory.resolve("refused"));
+        Path two = Files.createDirectory(directory.resolve("broken"));
+        try (var refused =
+                        new StandInDaemon(
+                                one,
+                                StandInDaemon.document(),
+                                Map.of(
+                                        "Info",
+                                        (parameters, replies) -> {
+                                            throw new CallFailed("SomeRefusal", Map.of());
+                                        }));
+                var broken =
+                        new StandInDaemon(
+                                two,
+                                StandInDaemon.document(),
+                                Map.of("Info", (parameters, replies) -> replies.breakOff()))) {
+            for (StandInDaemon each : List.of(refused, broken)) {
+                Ran ran = run(Map.of(), "--check", "--daemon-socket", each.socket().toString());
+
+                assertThat(ran.code).as("not reached").isEqualTo(3);
+                assertThat(ran.err).as("names what it asked").contains("Info on ");
+                assertThat(ran.out).as("nothing that reads as reached").isEmpty();
+            }
+        }
+    }
+
+    // Harm: serve, tasks and the check hanging for good on a daemon that takes the question for
+    // its description and never answers.
+    @Test
+    @org.junit.jupiter.api.Timeout(60)
+    void aDescriptionNeverAnsweredEndsAfterItsBound() throws Exception {
+        try (var silent =
+                org.fuin.porelo.contracts.http.standin.HttpStandIn.at(
+                                directory.resolve("silent.sock"))
+                        .on("GET", "/openapi", (received, answering) -> answering.nothing())) {
+            Ran ran = run(Map.of(), "--check", "--daemon-socket", silent.socket().toString());
+
+            assertThat(ran.code).as("not reached").isEqualTo(3);
+            assertThat(ran.err).as("why").contains("GET /openapi", "WHOLE_DEADLINE");
         }
     }
 

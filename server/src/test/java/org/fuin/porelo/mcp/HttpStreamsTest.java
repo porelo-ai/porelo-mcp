@@ -20,8 +20,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
-import org.fuin.porelo.wire.Json;
-import org.fuin.porelo.wire.varlink.VarlinkServer;
+import org.fuin.porelo.contracts.base.Json;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -62,7 +61,7 @@ class HttpStreamsTest {
         start(
                 Map.of(
                         "Tail",
-                        (caller, parameters, replies) -> {
+                        (parameters, replies) -> {
                             replies.more(Map.of("line", "one"));
                             // The next waits until the client has the first: nothing is held back.
                             try {
@@ -106,10 +105,7 @@ class HttpStreamsTest {
     // agent in a task gets a 502 for every streamed call.
     @Test
     void aStreamedAnswerIsFramedInChunksAndEndedByTheLastOne() throws Exception {
-        start(
-                Map.of(
-                        "Tail",
-                        (caller, parameters, replies) -> replies.last(Map.of("line", "only"))));
+        start(Map.of("Tail", (parameters, replies) -> replies.last(Map.of("line", "only"))));
 
         try (SocketChannel client = connect()) {
             send(client, call(1, "Tail", "p-1"), true);
@@ -134,7 +130,7 @@ class HttpStreamsTest {
         start(
                 Map.of(
                         "Tail",
-                        (caller, parameters, replies) -> {
+                        (parameters, replies) -> {
                             if (replies.streaming()) {
                                 replies.more(Map.of("line", "streamed"));
                             }
@@ -177,16 +173,9 @@ class HttpStreamsTest {
         start(
                 Map.of(
                         "Start",
-                        (caller, parameters, replies) -> {
+                        (parameters, replies) -> {
                             working.countDown();
-                            while (replies.open()) {
-                                try {
-                                    Thread.sleep(20);
-                                } catch (InterruptedException ex) {
-                                    Thread.currentThread().interrupt();
-                                    return;
-                                }
-                            }
+                            replies.awaitGone();
                             gone.countDown();
                         }));
         // The accept loop holds a place while it waits; what is free when idle is the measure.
@@ -247,16 +236,9 @@ class HttpStreamsTest {
         start(
                 Map.of(
                         "Watch",
-                        (caller, parameters, replies) -> {
+                        (parameters, replies) -> {
                             reached.set(true);
-                            while (replies.open()) {
-                                try {
-                                    Thread.sleep(20);
-                                } catch (InterruptedException ex) {
-                                    Thread.currentThread().interrupt();
-                                    return;
-                                }
-                            }
+                            replies.awaitGone();
                             gone.countDown();
                         }));
 
@@ -310,8 +292,8 @@ class HttpStreamsTest {
         start(
                 Map.of(
                         "Tail",
-                        (caller, parameters, replies) -> {
-                            while (replies.open()) {
+                        (parameters, replies) -> {
+                            while (true) {
                                 replies.more(Map.of("line", line));
                             }
                         }));
@@ -362,7 +344,7 @@ class HttpStreamsTest {
         start(
                 Map.of(
                         "Tail",
-                        (caller, parameters, replies) -> {
+                        (parameters, replies) -> {
                             replies.more(Map.of("line", "now"));
                             try {
                                 Thread.sleep(1_500);
@@ -395,7 +377,7 @@ class HttpStreamsTest {
         start(
                 Map.of(
                         "Tail",
-                        (caller, parameters, replies) -> {
+                        (parameters, replies) -> {
                             try {
                                 Thread.sleep(1_500);
                             } catch (InterruptedException ex) {
@@ -416,16 +398,12 @@ class HttpStreamsTest {
         }
     }
 
-    private void start(Map<String, VarlinkServer.Method> methods) throws Exception {
+    private void start(Map<String, StandInDaemon.Method> methods) throws Exception {
         Files.setPosixFilePermissions(directory, PosixFilePermissions.fromString("rwx------"));
-        Map<String, VarlinkServer.Method> all = new java.util.HashMap<>(methods);
-        daemon = new StandInDaemon(directory, StandInDaemon.tasks1(), all);
+        Map<String, StandInDaemon.Method> all = new java.util.HashMap<>(methods);
+        daemon = new StandInDaemon(directory, StandInDaemon.document(), all);
         socket = directory.resolve("task.sock");
-        McpSession session =
-                new McpSession(
-                        Tool.of(VarlinkIdl.parse(StandInDaemon.tasks1())),
-                        new SocketDaemon(daemon.socket()),
-                        "0");
+        McpSession session = new McpSession(StandInDaemon.tools(), daemon.reached(), "0");
         server =
                 new McpHttpServer(
                         socket,
@@ -451,17 +429,10 @@ class HttpStreamsTest {
                                 });
     }
 
-    private static VarlinkServer.Method endless(CountDownLatch gone) {
-        return (caller, parameters, replies) -> {
+    private static StandInDaemon.Method endless(CountDownLatch gone) {
+        return (parameters, replies) -> {
             replies.more(Map.of("tasks", List.of()));
-            while (replies.open()) {
-                try {
-                    Thread.sleep(20);
-                } catch (InterruptedException ex) {
-                    Thread.currentThread().interrupt();
-                    return;
-                }
-            }
+            replies.awaitGone();
             gone.countDown();
         };
     }

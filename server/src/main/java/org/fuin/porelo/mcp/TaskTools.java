@@ -5,8 +5,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import org.fuin.porelo.wire.Json;
-import org.fuin.porelo.wire.varlink.VarlinkException;
+import org.fuin.porelo.contracts.base.Json;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -24,7 +23,7 @@ final class TaskTools implements Toolbox {
     /** The one tool not generated from a contract: why the planner's tools are not offered. */
     static final String STATUS = "plannerStatus";
 
-    /** porelod's own words for each of its errors, by the error's full name. */
+    /** porelod's own words for each of its errors, by the error's name. */
     private final Map<String, String> errors;
 
     /** The most characters of a refusal's parameters the status tool's description quotes. */
@@ -55,7 +54,7 @@ final class TaskTools implements Toolbox {
      * @param planner The planner, its requests signed by {@code signer}.
      * @param signer The task's signer, which learns the task's project.
      * @param err Where a planner that cannot be offered is named.
-     * @param errors porelod's own words for each of its errors, by the error's full name.
+     * @param errors porelod's own words for each of its errors, by the error's name.
      */
     TaskTools(
             List<Tool> daemonTools,
@@ -78,21 +77,6 @@ final class TaskTools implements Toolbox {
         this.signer = signer;
         this.err = err;
         this.errors = Map.copyOf(errors);
-    }
-
-    /**
-     * porelod's own words for each error its interface declares, by the error's full name.
-     *
-     * @param description The interface as the daemon describes it.
-     * @return The comment above each error, by {@code <interface>.<error>}.
-     */
-    static Map<String, String> errors(String description) {
-        final VarlinkInterface described = VarlinkIdl.parse(description);
-        final Map<String, String> words = new LinkedHashMap<>();
-        for (final VarlinkInterface.ErrorType error : described.errors()) {
-            words.put(described.name() + "." + error.name(), error.description());
-        }
-        return words;
     }
 
     @Override
@@ -120,10 +104,9 @@ final class TaskTools implements Toolbox {
         try {
             planned = load();
         } catch (Planner.Unavailable ex) {
-            throw new VarlinkException(ex.reason() + ": " + ex.getMessage(), ex);
+            throw new CallFailed(ex.reason() + ": " + ex.getMessage(), ex);
         } catch (IllegalArgumentException ex) {
-            throw new VarlinkException(
-                    "the planner's description is refused: " + ex.getMessage(), ex);
+            throw new CallFailed("the planner's description is refused: " + ex.getMessage(), ex);
         }
         return planned.tools().get(name);
     }
@@ -152,7 +135,7 @@ final class TaskTools implements Toolbox {
         return (method, parameters) -> {
             final Tool again = tool(tool.name());
             if (again == null) {
-                throw new VarlinkException("the planner no longer offers " + tool.name());
+                throw new CallFailed("the planner no longer offers " + tool.name());
             }
             return daemon(again).call(method, parameters);
         };
@@ -240,10 +223,10 @@ final class TaskTools implements Toolbox {
         if (ex instanceof Planner.Unavailable unavailable) {
             status.put("reason", unavailable.reason().name());
             status.put("words", words(unavailable.reason()));
-            if (unavailable.getCause() instanceof VarlinkException refused
-                    && refused.getErrorName() instanceof String refusal) {
+            if (unavailable.getCause() instanceof CallFailed refused
+                    && refused.refusal() instanceof String refusal) {
                 status.put("refusal", refusal);
-                final @Nullable Map<String, Object> parameters = refused.getParameters();
+                final @Nullable Map<String, Object> parameters = refused.parameters();
                 status.put("parameters", parameters == null ? Map.of() : parameters);
                 final @Nullable String described = errors.get(refusal);
                 if (described != null && !described.isEmpty()) {

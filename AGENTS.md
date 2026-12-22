@@ -75,18 +75,20 @@ into a shared skill or this block, one that concerns only this machine into `.AG
 Porelo's daemon contract offered as MCP tools, by one program, `porelo-mcp`, shipped as a native executable in a DEB and
 an RPM package of its own.
 
-- **Every method of the daemon's `org.fuin.porelo.Tasks1` interface marked for agents is a tool**, generated from the
-  interface the daemon describes at run time, never written by hand: a method added to the contract and marked
+- **Every call of the daemon's contracts marked for agents is a tool**, generated from the OpenAPI document the daemon
+  serves at run time, never written by hand: a call added to a contract and marked
   `x-mcp: true` arrives as a tool without a change here. The one exception is `plannerStatus` on a task's socket,
   which says why the planner's tools are not offered while they cannot be.
 - **It holds no rule of its own.** Every answer and every refusal is the daemon's; a refusal reaches the agent as an MCP
   error with the refusal's name and parameters as they came. What a task may call is decided by `porelod`, never here.
   Over stdio it offers only the methods the daemon marks for agents, and refuses the daemon's never-set once more
   itself, so a fault on one side alone opens nothing.
-- **It never parses the `porelo` command line's output and never reads Porelo's files**; it speaks only Varlink to the
-  daemon. It reaches the planner of the account on the machine it runs on over the planner's own sockets, through the
-  planner's own client `porelo-planner-client`, which holds the sockets' checks and the planner's task form
-  ([doc/binding.md](doc/binding.md#the-planner-of-this-machine)); it reads no file of the planner's and holds no token.
+- **It never parses the `porelo` command line's output and never reads Porelo's files**; it speaks only HTTP over the
+  daemon's Unix socket, by porelo-contracts' library `porelo-contracts-http`. It reaches the planner of the account on
+  the machine it runs on over the planner's own sockets with the same library; the planner's `porelo-planner-client`
+  holds the sockets' checks and the planner's task form
+  ([doc/binding.md](doc/binding.md#the-planner-of-this-machine)); it reads no file of the planner's and holds no
+  token.
 - **It never holds a task's key.** A task's planner request is signed by `porelod`'s `SignFor`, for the service
   `planner`, on the task's own daemon socket, whose presence alone looks for the planner's tools there; the project in
   each call is the principal's, never the agent's.
@@ -102,9 +104,9 @@ an RPM package of its own.
 
 - **Issues are in the repository's GitHub Issues**, each named by its reference there
   (`porelo-ai/porelo-mcp#<number>`); one carried over from the Markdown files keeps its old `MC` id as a fixed alias.
-- **The tests run against a stand-in daemon** that serves a Varlink interface over a Unix socket, so nothing here needs
-  a running Porelo. Wherever a test is about the contract, the stand-in serves the real `Tasks1` interface: as porelo
-  publishes it, or until it does, taken from porelo's main at a commit named beside it.
+- **The tests run against stand-ins** for the daemon and the planner over Unix sockets, built on porelo-contracts'
+  stand-in, so nothing here needs a running Porelo. Wherever a test is about a contract, the stand-in serves the
+  document from porelo-contracts' jars; this repository keeps no copy of one.
 - **A module holds no code until its issue is built**: it stays a `pom` with a `README.md` until then.
 
 ## Skills

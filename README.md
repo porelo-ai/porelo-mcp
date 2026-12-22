@@ -20,8 +20,8 @@ the MCP server command `porelo-mcp tasks` or `porelo-mcp planner`: [How it is in
 
 ## A short technical overview
 
-Every method of the daemon's `org.fuin.porelo.Tasks1` interface marked for agents becomes a tool, generated from the
-interface the daemon describes, so a method added and marked there arrives as a tool without hand work.
+Every call of the daemon's contracts marked for agents becomes a tool, generated from the OpenAPI document the daemon
+serves, so a call added and marked there arrives as a tool without hand work.
 
 - [server](server/README.md) - the `porelo-mcp` program.
 - [How the daemon starts and binds it for a task](doc/binding.md).

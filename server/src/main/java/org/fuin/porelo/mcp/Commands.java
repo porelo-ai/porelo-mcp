@@ -2,9 +2,7 @@ package org.fuin.porelo.mcp;
 
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.PrintStream;
 import java.nio.file.Path;
-import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -14,9 +12,6 @@ import org.jspecify.annotations.Nullable;
 
 /** What the commands share: the daemon's tools, the options and paths, and the version. */
 final class Commands {
-
-    /** The interface whose methods are the tools. */
-    static final String INTERFACE = "org.fuin.porelo.Tasks1";
 
     private Commands() {}
 
@@ -58,41 +53,6 @@ final class Commands {
         } catch (java.nio.file.InvalidPathException ex) {
             throw new StartRefused(option + " is no usable path: " + ex.getReason());
         }
-    }
-
-    /**
-     * The tools of a description, which must be of {@value #INTERFACE}: another interface's methods
-     * are not the daemon's tools, whatever they are called. Only a method marked {@code x-mcp:
-     * true} is a tool, its marker line left out of its description; one with no marker or a
-     * malformed one is no tool either, and is named on standard error.
-     */
-    static List<Tool> toolsOf(String description, PrintStream err) {
-        final VarlinkInterface described = VarlinkIdl.parse(description);
-        if (!described.name().equals(INTERFACE)) {
-            throw new IllegalArgumentException(
-                    "it describes " + described.name() + ", not " + INTERFACE);
-        }
-        final List<Tool> tools = new ArrayList<>();
-        for (final Tool tool : Tool.of(described)) {
-            final AgentMarker marker = AgentMarker.of(tool.description());
-            switch (marker.kind()) {
-                case MEANT ->
-                        tools.add(
-                                new Tool(
-                                        tool.name(),
-                                        tool.method(),
-                                        marker.description(),
-                                        tool.inputSchema(),
-                                        tool.outputSchema()));
-                case NOT_MEANT -> {
-                    // Not meant for agents, by the daemon's own word: nothing to say.
-                }
-                case MISSING, MALFORMED ->
-                        err.println("porelo-mcp: " + tool.name() + " is no tool: " + marker.why());
-            }
-        }
-        err.flush();
-        return List.copyOf(tools);
     }
 
     /** Reads {@code --name value} pairs, each of the given names exactly once. */

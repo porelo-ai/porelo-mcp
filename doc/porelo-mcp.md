@@ -245,7 +245,7 @@ Porelo records the declaration and returns an empty object:
 
 ## Its tools
 
-Every method of the daemon's interface marked for agents appears as a tool with the same name.
+Every call of the daemon's description marked for agents appears as a tool with the same name.
 
 In detail: [Tools](binding.md#tools)
 

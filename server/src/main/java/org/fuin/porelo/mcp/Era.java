@@ -2,8 +2,8 @@ package org.fuin.porelo.mcp;
 
 import java.util.Map;
 import java.util.Set;
-import org.fuin.porelo.wire.Json;
-import org.fuin.porelo.wire.JsonException;
+import org.fuin.porelo.contracts.base.Json;
+import org.fuin.porelo.contracts.base.JsonException;
 import org.jspecify.annotations.Nullable;
 
 /**

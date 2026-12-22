@@ -16,8 +16,7 @@ import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
-import org.fuin.porelo.wire.Json;
-import org.fuin.porelo.wire.varlink.VarlinkServer;
+import org.fuin.porelo.contracts.base.Json;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -48,8 +47,8 @@ class StreamsTest {
         // until the stream ends never arrives.
         BlockingQueue<Boolean> seen = new LinkedBlockingQueue<>();
         List<Map<String, Object>> asked = new java.util.concurrent.CopyOnWriteArrayList<>();
-        VarlinkServer.Method tail =
-                (caller, parameters, replies) -> {
+        StandInDaemon.Method tail =
+                (parameters, replies) -> {
                     asked.add(parameters);
                     if (!replies.streaming()) {
                         replies.last(Map.of("line", "once"));
@@ -149,18 +148,18 @@ class StreamsTest {
     @Test
     void whenStandardOutputFailsEveryStreamEnds() throws Exception {
         CountDownLatch gone = new CountDownLatch(1);
-        VarlinkServer.Method tail =
-                (caller, parameters, replies) -> {
-                    while (replies.open()) {
-                        replies.more(Map.of("line", "more"));
-                        try {
+        StandInDaemon.Method tail =
+                (parameters, replies) -> {
+                    try {
+                        while (true) {
+                            replies.more(Map.of("line", "more"));
                             Thread.sleep(50);
-                        } catch (InterruptedException ex) {
-                            Thread.currentThread().interrupt();
-                            return;
                         }
+                    } catch (IOException ex) {
+                        gone.countDown();
+                    } catch (InterruptedException ex) {
+                        Thread.currentThread().interrupt();
                     }
-                    gone.countDown();
                 };
         try (var daemon = standIn(Map.of("Tail", tail))) {
             Stdio stdio = start(daemon);
@@ -175,21 +174,14 @@ class StreamsTest {
         }
     }
 
-    private static VarlinkServer.Method endless() {
+    private static StandInDaemon.Method endless() {
         return endless(new CountDownLatch(1));
     }
 
-    private static VarlinkServer.Method endless(CountDownLatch gone) {
-        return (caller, parameters, replies) -> {
+    private static StandInDaemon.Method endless(CountDownLatch gone) {
+        return (parameters, replies) -> {
             replies.more(Map.of("tasks", List.of()));
-            while (replies.open()) {
-                try {
-                    Thread.sleep(20);
-                } catch (InterruptedException ex) {
-                    Thread.currentThread().interrupt();
-                    return;
-                }
-            }
+            replies.awaitGone();
             gone.countDown();
         };
     }
@@ -211,19 +203,12 @@ class StreamsTest {
     void aCancelledStreamEndsTheDaemonsCallGetsNoAnswerAndTheNextRequestIsAnswered()
             throws Exception {
         CountDownLatch gone = new CountDownLatch(1);
-        VarlinkServer.Method watch =
-                (caller, parameters, replies) -> {
+        StandInDaemon.Method watch =
+                (parameters, replies) -> {
                     replies.more(Map.of("tasks", List.of()));
                     // Endless, as Watch is: it sends only on a change, and asks between its
                     // waits whether the client is still there.
-                    while (replies.open()) {
-                        try {
-                            Thread.sleep(20);
-                        } catch (InterruptedException ex) {
-                            Thread.currentThread().interrupt();
-                            return;
-                        }
-                    }
+                    replies.awaitGone();
                     gone.countDown();
                 };
         try (var daemon = standIn(Map.of("Watch", watch))) {
@@ -260,17 +245,10 @@ class StreamsTest {
             throws Exception {
         CountDownLatch working = new CountDownLatch(1);
         CountDownLatch gone = new CountDownLatch(1);
-        VarlinkServer.Method works =
-                (caller, parameters, replies) -> {
+        StandInDaemon.Method works =
+                (parameters, replies) -> {
                     working.countDown();
-                    while (replies.open()) {
-                        try {
-                            Thread.sleep(20);
-                        } catch (InterruptedException ex) {
-                            Thread.currentThread().interrupt();
-                            return;
-                        }
-                    }
+                    replies.awaitGone();
                     gone.countDown();
                 };
         try (var daemon = standIn(Map.of("Tail", works))) {
@@ -339,12 +317,12 @@ class StreamsTest {
         }
     }
 
-    private StandInDaemon standIn(Map<String, VarlinkServer.Method> more) throws IOException {
-        Map<String, VarlinkServer.Method> methods = new java.util.HashMap<>(more);
+    private StandInDaemon standIn(Map<String, StandInDaemon.Method> more) throws IOException {
+        Map<String, StandInDaemon.Method> methods = new java.util.HashMap<>(more);
         methods.put(
                 "McpMethods",
-                (caller, parameters, replies) -> replies.last(StdioCommandTest.never(List.of())));
-        return new StandInDaemon(directory, StandInDaemon.tasks1Meant("Tail", "Watch"), methods);
+                (parameters, replies) -> replies.last(StdioCommandTest.never(List.of())));
+        return new StandInDaemon(directory, StandInDaemon.meant("Tail", "Watch"), methods);
     }
 
     private static String call(int id, String tool, Map<String, Object> arguments, String token) {

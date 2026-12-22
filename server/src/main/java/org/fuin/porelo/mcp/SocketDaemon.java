@@ -1,21 +1,41 @@
 package org.fuin.porelo.mcp;
 
-import java.io.IOException;
+import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.time.Duration;
+import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
-import java.util.function.Function;
-import org.fuin.porelo.wire.varlink.VarlinkClient;
-import org.fuin.porelo.wire.varlink.VarlinkException;
+import org.fuin.porelo.contracts.base.Json;
+import org.fuin.porelo.contracts.base.JsonException;
+import org.fuin.porelo.contracts.http.CallFailedException;
+import org.fuin.porelo.contracts.http.HttpClient;
+import org.fuin.porelo.contracts.http.HttpClient.Header;
+import org.fuin.porelo.contracts.http.HttpClient.PlainAnswer;
+import org.fuin.porelo.contracts.http.HttpClient.PlainEvent;
+import org.fuin.porelo.contracts.http.HttpClient.PlainRequest;
+import org.fuin.porelo.contracts.http.Limits;
 
 /**
- * The daemon on its Varlink socket, a connection per call, so a daemon restarted between two calls
- * is reached again.
+ * The daemon on its Unix socket, a connection per call, so a daemon restarted between two calls is
+ * reached again and a cancel closes exactly its own call. Where a call goes is what the daemon's
+ * description says.
  */
 public final class SocketDaemon implements Daemon {
 
+    /** How long a connect and a question of porelo-mcp's own may take. */
+    static final Duration ASK = Duration.ofSeconds(30);
+
+    private static final String JSON = "application/json";
+
+    private static final String EVENTS = "text/event-stream";
+
     private final Path socket;
+
+    private volatile Map<String, OpenApiTools.Route> routes = Map.of();
 
     /**
      * Names the socket; nothing is connected yet.
@@ -32,6 +52,31 @@ public final class SocketDaemon implements Daemon {
     }
 
     /**
+     * Reads the daemon's description, by which every later call finds its way.
+     *
+     * @param err Where an operation that is no tool against its marker is named.
+     * @return The description.
+     * @throws CallFailed When the daemon cannot be reached or does not answer it.
+     * @throws IllegalArgumentException When what it answers is no description of porelod's.
+     */
+    OpenApiTools.DaemonDescription describe(PrintStream err) {
+        final PlainAnswer answer =
+                once(
+                        new PlainRequest(
+                                "GET", "/openapi", List.of(new Header("Accept", JSON)), null),
+                        Limits.within(ASK),
+                        new Cancellation());
+        if (answer.status() != 200) {
+            throw new CallFailed(
+                    "GET /openapi on " + socket + " was answered with " + answer.status());
+        }
+        final OpenApiTools.DaemonDescription described =
+                OpenApiTools.ofDaemon(new String(answer.body(), StandardCharsets.UTF_8), err);
+        routes = described.routes();
+        return described;
+    }
+
+    /**
      * Calls a method once and waits as long as the daemon works on it: only the daemon knows how
      * long a start or a stop may rightly take, and bounds it.
      */
@@ -43,47 +88,24 @@ public final class SocketDaemon implements Daemon {
     @Override
     public Map<String, Object> call(
             String method, Map<String, Object> parameters, Cancellation cancellation) {
-        return once(
-                client -> {
-                    cancellation.onCancel(() -> closeQuietly(client));
-                    return client.callAwaitingAPerson(method, parameters);
-                });
+        return reply(once(request(route(method), parameters, JSON), Limits.none(), cancellation));
     }
 
     /**
-     * Asks the daemon a question of porelo-mcp's own, which it answers at once, waiting at most
-     * {@link VarlinkClient#DEFAULT_DEADLINE}.
+     * Asks the daemon a question of porelo-mcp's own, which it answers at once, waiting at most 30
+     * seconds.
      *
-     * @param method The fully qualified method name.
+     * @param method The call's name.
      * @param parameters The parameters.
-     * @return The reply's parameters.
-     * @throws VarlinkException As {@link #call}, and when no reply came in time.
+     * @return The reply.
+     * @throws CallFailed As {@link #call}, and when no reply came in time.
      */
     public Map<String, Object> ask(String method, Map<String, Object> parameters) {
-        return once(client -> client.call(method, parameters));
-    }
-
-    private Map<String, Object> once(Function<VarlinkClient, Map<String, Object>> exchange) {
-        final VarlinkClient client;
-        try {
-            client = new VarlinkClient(socket);
-        } catch (VarlinkException ex) {
-            throw broken(ex);
-        }
-        final Map<String, Object> reply;
-        try {
-            reply = exchange.apply(client);
-        } catch (VarlinkException ex) {
-            closeQuietly(client);
-            throw ex.getErrorName() == null ? broken(ex) : ex;
-        } catch (RuntimeException ex) {
-            // A frame that is no JSON, from a daemon that broke mid-answer.
-            closeQuietly(client);
-            throw broken(ex);
-        }
-        // The reply has arrived; failing to close the connection afterwards cannot take it back.
-        closeQuietly(client);
-        return reply;
+        return reply(
+                once(
+                        request(route(method), parameters, JSON),
+                        Limits.within(ASK),
+                        new Cancellation()));
     }
 
     @Override
@@ -92,73 +114,133 @@ public final class SocketDaemon implements Daemon {
             Map<String, Object> parameters,
             Consumer<Map<String, Object>> each,
             Cancellation cancellation) {
-        final VarlinkClient client;
-        try {
-            client = new VarlinkClient(socket);
-        } catch (VarlinkException ex) {
-            throw broken(ex);
+        final OpenApiTools.Route route = route(method);
+        if (!route.streams()) {
+            final Map<String, Object> reply = call(method, parameters, cancellation);
+            each.accept(reply);
+            return reply;
         }
-        // A cancel closes the connection, which ends a read that waits for the next change.
-        cancellation.onCancel(() -> closeQuietly(client));
         final AtomicReference<Map<String, Object>> last = new AtomicReference<>(Map.of());
+        try (HttpClient client = client()) {
+            // A cancel closes the connection, which ends a read that waits for the next change.
+            cancellation.onCancel(client::close);
+            final PlainAnswer instead =
+                    client.plainStream(
+                            request(route, parameters, EVENTS),
+                            Limits.none(),
+                            event -> {
+                                if (cancellation.cancelled()) {
+                                    return false;
+                                }
+                                final Map<String, Object> reply = reply(event);
+                                last.set(reply);
+                                each.accept(reply);
+                                return true;
+                            });
+            if (instead != null) {
+                final Map<String, Object> reply = reply(instead);
+                each.accept(reply);
+                return reply;
+            }
+        } catch (CallFailedException ex) {
+            throw broken(route.path(), ex);
+        }
+        return Objects.requireNonNull(last.get());
+    }
+
+    private HttpClient client() {
+        // No check of the socket's owner: porelod or the person names the socket.
+        return HttpClient.of(new HttpClient.Settings(socket, ASK, null));
+    }
+
+    private PlainAnswer once(PlainRequest request, Limits limits, Cancellation cancellation) {
+        try (HttpClient client = client()) {
+            cancellation.onCancel(client::close);
+            return client.plain(request, limits);
+        } catch (CallFailedException ex) {
+            throw broken(request.target(), ex);
+        }
+    }
+
+    /** Where a call goes; one the description lacks is refused as the daemon refuses it. */
+    private OpenApiTools.Route route(String method) {
+        final OpenApiTools.Route route = routes.get(method);
+        if (route == null) {
+            throw new CallFailed("MethodNotFound", Map.of("method", method));
+        }
+        return route;
+    }
+
+    private static PlainRequest request(
+            OpenApiTools.Route route, Map<String, Object> parameters, String accept) {
+        return new PlainRequest(
+                "POST",
+                route.path(),
+                List.of(new Header("Accept", accept), new Header("Content-Type", JSON)),
+                Json.write(parameters).getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** The reply of an answer, or the refusal it is. */
+    private Map<String, Object> reply(PlainAnswer answer) {
+        final Map<String, Object> body =
+                document(new String(answer.body(), StandardCharsets.UTF_8));
+        if (answer.status() == 200) {
+            return body;
+        }
+        throw refusal(body);
+    }
+
+    private Map<String, Object> reply(PlainEvent event) {
+        final Map<String, Object> body = document(event.data());
+        return switch (event.name()) {
+            case "more", "last" -> body;
+            case "error" -> throw refusal(body);
+            default -> throw unreadable("an event of no name it has");
+        };
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> document(String text) {
+        final Object parsed;
         try {
-            client.callMore(
-                    method,
-                    parameters,
-                    reply -> {
-                        if (cancellation.cancelled()) {
-                            return false;
-                        }
-                        last.set(reply);
-                        each.accept(reply);
-                        return true;
-                    });
-        } catch (VarlinkException ex) {
-            throw ex.getErrorName() == null ? broken(ex) : ex;
-        } catch (RuntimeException ex) {
-            throw broken(ex);
-        } finally {
-            closeQuietly(client);
+            parsed = Json.parseDecimals(text);
+        } catch (JsonException ex) {
+            throw unreadable("no JSON");
         }
-        final Map<String, Object> got = last.get();
-        return got == null ? Map.of() : got;
+        if (parsed instanceof Map<?, ?> body) {
+            return (Map<String, Object>) body;
+        }
+        throw unreadable("no JSON object");
     }
 
-    /** A connection that broke, as a failure without an error name that names the socket. */
-    private VarlinkException broken(RuntimeException cause) {
-        final String message = String.valueOf(cause.getMessage());
-        return new VarlinkException(
-                message.contains(socket.toString())
-                        ? message
-                        : "The daemon at " + socket + ": " + message,
-                cause);
+    @SuppressWarnings("unchecked")
+    private CallFailed refusal(Map<String, Object> body) {
+        final Object parameters = body.getOrDefault("parameters", Map.of());
+        if (body.get("error") instanceof String name
+                && !name.isBlank()
+                && parameters instanceof Map<?, ?> with) {
+            return new CallFailed(name, (Map<String, Object>) with);
+        }
+        return unreadable("an error without its name");
     }
 
-    private static void closeQuietly(VarlinkClient client) {
-        try {
-            client.close();
-        } catch (IOException ex) {
-            // Nothing is left to read from it.
-        }
+    /** An answer the contract does not know; what it holds is never quoted. */
+    private CallFailed unreadable(String what) {
+        return new CallFailed(
+                "The daemon at " + socket + " answered " + what + "; the call may have run");
     }
 
-    /**
-     * Reads the description of one interface the daemon serves.
-     *
-     * @param interfaceName The interface's fully qualified name.
-     * @return Its description, as served.
-     * @throws VarlinkException When the daemon cannot be reached or does not describe it.
-     */
-    public String describe(String interfaceName) {
-        final Object description =
-                ask(
-                                "org.varlink.service.GetInterfaceDescription",
-                                Map.of("interface", interfaceName))
-                        .get("description");
-        if (description instanceof String text) {
-            return text;
-        }
-        throw new VarlinkException(
-                "GetInterfaceDescription on " + socket + " answered no description");
+    private CallFailed broken(String target, CallFailedException ex) {
+        return new CallFailed(
+                "The daemon at "
+                        + socket
+                        + " gave no whole answer to "
+                        + target
+                        + ": "
+                        + ex.why()
+                        + (ex.written()
+                                ? "; the call was sent, so it may have run"
+                                : "; nothing was sent"),
+                ex);
     }
 }

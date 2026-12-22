@@ -60,7 +60,7 @@ class McpHttpServerTest {
                                 (TOKEN + "\n").getBytes(StandardCharsets.US_ASCII)));
         McpSession session =
                 new McpSession(
-                        Tool.of(VarlinkIdl.parse(StandInDaemon.tasks1())),
+                        StandInDaemon.tools(),
                         (method, parameters) -> {
                             called.add(method);
                             var failing = fault.get();
@@ -120,7 +120,7 @@ class McpHttpServerTest {
         String answer = exchange(post(LIST, "Bearer " + TOKEN));
 
         assertThat(status(answer)).as("the right token").isEqualTo(200);
-        assertThat(answer).as("the tools of the interface").contains("\"name\":\"List\"");
+        assertThat(answer).as("the tools of the description").contains("\"name\":\"List\"");
     }
 
     // Harm: a request without the token learning which paths or methods exist.
@@ -412,9 +412,7 @@ class McpHttpServerTest {
                     .as("answered: %s", answer.lines().findFirst())
                     .isEqualTo(200);
         }
-        assertThat(called)
-                .as("the daemon got the call")
-                .containsExactly("org.fuin.porelo.Tasks1.HandIn");
+        assertThat(called).as("the daemon got the call").containsExactly("HandIn");
     }
 
     /** A hand-in part of 2 MiB decoded, the most the daemon's contract recommends. */
@@ -778,7 +776,7 @@ class McpHttpServerTest {
                                 (TOKEN + "\n").getBytes(StandardCharsets.US_ASCII)));
         McpSession session =
                 new McpSession(
-                        Tool.of(VarlinkIdl.parse(StandInDaemon.tasks1())),
+                        StandInDaemon.tools(),
                         (method, parameters) -> {
                             called.add(method);
                             return Map.of();

@@ -24,21 +24,30 @@ by `porelod` alone; `porelo-mcp` passes every answer and refusal on as it came.
 - The start goes in this order, and nothing of a later step happens when an earlier one failed:
   1. the arguments are read;
   2. the token is read from standard input;
-  3. the interface is read from the daemon socket;
+  3. the daemon's description is read from the daemon socket;
   4. `--socket` is checked and bound;
   5. `ready` is printed on standard output and flushed.
 
 ## The daemon socket
 
-- `--daemon-socket` is a Varlink socket `porelod` opens for this one process, bound to the task. It serves only the
-  methods the task's start grants, bounded by the `mcp` section of the signed project file, and takes the caller from
+- `--daemon-socket` is a socket `porelod` opens for this one process, bound to the task. It speaks HTTP/1.1 in the form
+  of porelo-contracts: each call is a `POST` with its parameters as the JSON body. It serves only the calls the task's
+  start grants, bounded by the `mcp` section of the signed project file, and takes the caller from
   the socket it is reached on, never from a field.
-- Its `org.varlink.service.GetInterfaceDescription` for `org.fuin.porelo.Tasks1` is the interface cut down to those
-  methods. It keeps every type and every error, so it parses as a complete interface, and an error a remaining method
-  raises is always declared.
+- `GET /openapi` answers the daemon's description, one OpenAPI 3.1 document in JSON that porelo-contracts generates from
+  all of the daemon's contracts:
+  - On the person's socket it is the full one. On a task's socket it is the one for a task, without the seven members of
+    `Start` a task is not offered (`waitForSignIn`, `stopOnExit`, `endWithAgent`, `allRepositories`, `readOnly`, `given`
+    and `conversation`), and without the paths the task's file does not allow. It keeps every schema and every error.
+  - Every operation carries `x-mcp`, and an `operationId` stands once: the call's bare name. `porelo-mcp` takes every
+    path from the document and holds none of its own.
+  - `GET /openapi` and `Info` are on both kinds of socket, `SignFor` only where the task may reach the planner,
+    `McpMethods` only on the person's. A path that was cut answers `404` as an unknown one does.
+  - A document without `Info` is not the daemon's and is refused.
+- `Info` answers the vendor, the product, its version and URL, and each contract's name and version, at once.
 - A tool's call waits for the daemon's answer as long as the daemon works on it, a `Start` too: the daemon alone knows
-  how long its work may take and bounds it. Only porelo-mcp's own questions at start, the interface's description, its
-  `McpMethods` and, for `--check`, `GetInfo`, wait at most 30 seconds each, in this mode and on the person's socket.
+  how long its work may take and bounds it. Only porelo-mcp's own questions at start, the description,
+  `McpMethods` and, for `--check`, `Info`, wait at most 30 seconds each, in this mode and on the person's socket.
 - `porelo-mcp` never opens the person's own daemon socket in this mode.
 
 ## The MCP socket
@@ -70,19 +79,23 @@ by `porelod` alone; `porelo-mcp` passes every answer and refusal on as it came.
 
 ## Tools
 
-- Each method the interface description offers and marks for agents is one tool, named by the method's name without its
-  interface, such as `List` for `org.fuin.porelo.Tasks1.List`. Its input and output schemas come from the Varlink
-  types, its description from the method's comment without the marker.
-- The marker is the last line of the comment directly above `method Name(`: exactly `# x-mcp: true`, or
-  `# x-mcp: false <reason>` with a reason of 1 to 200 characters; the word stands nowhere else in that comment.
-  - A method marked false is no tool and is left out without a word.
-  - A method with no marker or a malformed one is no tool either and is named on standard error, so a fault in the
+- Each call the daemon's description offers and marks for agents is one tool, named by its `operationId`, such as
+  `List`. The members of its request body are the tool's arguments; its schemas and its words are the description's.
+  - An enumeration is closed in the arguments. In an answer the contract writes plain text and names the known words in
+    `x-porelo-words`, which an agent reads as `examples`: a client must take a word it does not know. The contracts'
+    other `x-` marks stay out of what an agent reads.
+- The marker is the operation's `x-mcp`: `true`, or `"false <reason>"` with a reason of 1 to 200 characters.
+  - A call marked false is no tool and is left out without a word.
+  - `SignFor`, `Info` and the description itself are `porelo-mcp`'s own calls and never tools: one marked for agents all
+    the same is named on standard error.
+  - A call with no marker or a malformed one is no tool either and is named on standard error, so a fault in the
     contract opens nothing.
   - The tools are read once per process; when the allowed set changes, `porelod` restarts it.
 - The arguments of a call go to the daemon unchanged; `porelo-mcp` does not check them against the schema, so a
-  parameter the daemon refuses comes back as the daemon's own `org.varlink.service.InvalidParameter`.
-- A Varlink error reaches the agent as an MCP tool result with `isError: true`. Its structured content is
-  `{"error": "<the error's full name>", "parameters": {<the error's parameters as they came>}}`, and its text holds the
+  parameter the daemon refuses comes back as the daemon's own `InvalidParameter`.
+- A refusal, the body `{"error", "parameters"}` with a status of its kind, reaches the agent as an MCP tool result with
+  `isError: true`. It is read by its name, never by its status alone. Its structured content is
+  `{"error": "<the error's name>", "parameters": {<the error's parameters as they came>}}`, and its text holds the
   same.
 - A reply's structured content is the reply as it came, and its text is the same as JSON.
 - A reply that carries the run's `result` as a string, as `Start`'s last one does, gets two texts instead:
@@ -91,10 +104,12 @@ by `porelod` alone; `porelo-mcp` passes every answer and refusal on as it came.
   2. the rest of the reply as JSON, without those three fields.
 
   The field decides, not the method, so `porelo-mcp` keeps no list of methods.
-- A name that is no tool is a JSON-RPC error (`-32602`). A call the daemon cannot be reached for, because its socket is
-  gone or the connection broke, is a JSON-RPC error (`-32603`) naming the socket; the process does not exit for it.
-- A call without a progress token, or from a client that takes no event stream, is made without `more: true`. A method
-  that needs a stream gets the daemon's own `StreamRequired` then, passed on as any other error.
+- A name that is no tool is a JSON-RPC error (`-32602`). A call the daemon cannot be reached for, because its socket
+  is gone or the connection broke, is a JSON-RPC error (`-32603`) naming the socket; the process does not exit for it.
+  When the call was already written, the error says that it may have run: `porelo-mcp` never repeats a call. An answer
+  that is neither a JSON object nor a refusal with a name is such a broken call too.
+- A call without a progress token, or from a client that takes no event stream, is made without asking for a stream. A
+  call that needs one gets the daemon's own `StreamRequired` then, passed on as any other error.
 
 ## MCP versions
 
@@ -142,7 +157,7 @@ a client can tell which build it talks to.
   | 0 | stopped on `SIGTERM` or `SIGINT` | stopped |
   | 1 | failed while running, after `ready` | failed, with the code |
   | 2 | refused at start: wrong arguments, a refused token, or a socket path or directory refused | failed, with the code |
-  | 3 | the daemon socket was not reachable, or its interface not readable, before `ready` | could not reach its daemon socket, with the code |
+  | 3 | the daemon socket was not reachable, or its description not readable, before `ready` | could not reach its daemon socket, with the code |
   | 64 | refused at start: the limits line | failed, with the code |
 
 ## Outside a task: stdio
@@ -154,19 +169,21 @@ a client can tell which build it talks to.
   [The person's planner's operations](#the-persons-planners-operations)), on the planner's own socket.
 - It offers the methods the daemon marks for agents (see [Tools](#tools)), and never one of porelo's hand-kept
   never-set - such as stopping every task, clearing the vault, or panic - whatever its marker says.
-- The never-set comes from the daemon at run time, by `org.fuin.porelo.Tasks1.McpMethods() -> (never: []string)`, each
-  name a method's name without the interface, as a tool is named. A method marked for agents that the set names is no
+- The never-set comes from the daemon at run time, by `McpMethods`, whose answer `never` lists
+  each by its bare name, as a tool is named. A method marked for agents that the set names is no
   tool and is named on standard error as a contradiction, so a fault on one side alone opens nothing. A daemon that does
   not answer `McpMethods`, or answers no list of names, gets no tools offered.
 
 ### Streams
 
 - A call over stdio, or over a task's socket from a client whose `Accept` names `text/event-stream`, that carries
-  `_meta.progressToken` calls the method with Varlink's `more`. Each reply goes to the
+  `_meta.progressToken` asks the daemon for a stream (`Accept: text/event-stream`), when the call's description
+  declares one. Each event `more` and `last` goes to the
   client at once as `notifications/progress`, with that token, a `progress` counting from 1, and the reply as JSON text
-  in `message`. When the daemon ends the stream, its last reply is also the tool's result.
-- Without a progress token a call is answered once, as the daemon answers a call without `more`. A method that answers
-  once gives one reply to `more` too.
+  in `message`. The reply of `last` is also the tool's result; the event `error`
+  is a refusal. A stream that ends with neither is a broken call, never an end.
+- Without a progress token a call is answered once, as the daemon answers a call without a stream. A call that
+  declares no stream gives its one reply as progress too.
 - A call answered once is cancelled as a stream is: by `notifications/cancelled` naming it, and over a task's socket by
   its client closing the connection. `porelo-mcp` then closes its daemon connection and frees its place.
   - Over stdio it runs beside the next messages, so its answer may come after theirs. The end of standard input ends
@@ -197,8 +214,8 @@ a client can tell which build it talks to.
 ## The planner of this machine
 
 `porelo-mcp` calls the planner of the account it runs under, on the machine it runs on, by the planner's own contract
-(its `planner.yaml`), through the planner's client `porelo-planner-client`, which holds the sockets' checks, HTTP over
-them and the task form below. It reads no file of the planner's and holds no token.
+(`Planner` in porelo-contracts), over the HTTP library `porelo-contracts-http`. The planner's `porelo-planner-client`
+holds the sockets' checks and the task form below. It reads no file of the planner's and holds no token.
 
 - **The sockets.** `porelo-planner/planner.sock` and `porelo-planner/tasks.sock` in the account's runtime directory
   (`XDG_RUNTIME_DIR` when set and not empty, else `/run/user/<uid>`), found anew for every call:
@@ -216,9 +233,8 @@ them and the task form below. It reads no file of the planner's and holds no tok
 - **Which socket.** Over stdio, `porelo-mcp planner` calls `planner.sock`, whose mode and folder are the access: no
   token, no signature, no proof. For a task, `serve` calls `tasks.sock` alone, every request signed by the task's key
   (see [The planner on a task's socket](#the-planner-on-a-tasks-socket)). Neither ever opens the other's socket.
-- **Each request** is HTTP/1.1 on one connection of its own, `Host: localhost`, `Connection: close`, following no
-  redirect; an answer is read framed by `Content-Length`, in chunks or to the connection's end, at most 16 MiB. The time
-  limits:
+- **Each request** is HTTP/1.1 on one connection of its own, `Host: localhost`, following no redirect; an answer is
+  read framed by `Content-Length`, in chunks or to the connection's end, at most 16 MiB. The time limits:
 
   | Request | Limit, times `services` |
   |---|---|
@@ -269,7 +285,7 @@ them and the task form below. It reads no file of the planner's and holds no tok
 ## The planner on a task's socket
 
 - **The switch.** `serve` looks for the planner beside the daemon's tools only when the task's daemon socket describes
-  `org.fuin.porelo.Tasks1.SignFor`. `porelod` carries that method, marked `x-mcp: false`, on a task's own socket only
+  `SignFor`. `porelod` carries that call, marked `x-mcp: false`, on a task's own socket only
   while the task's signed project file names a service under its top-level `signed` key, apart from `mcp`; it is never
   on the person's own socket, and it is never a tool: one the daemon marks for agents all the same is named on standard
   error and not offered. A project with `signed` and no `mcp` section gets a task socket that carries `SignFor` alone,
@@ -310,12 +326,12 @@ them and the task form below. It reads no file of the planner's and holds no tok
   the one tool not generated from a contract. Its description and its call answer say why:
   - `offered: false` and a `reason`: one of the reasons above, or `DESCRIPTION_REFUSED`.
   - Fixed `words` for that reason, never a path or an address.
-  - For a refusal of `porelod`'s, the refusal's name as `refusal`, its `parameters` as they came, and the comment above
-    that error in the socket's own interface as `description`, its parameters cut at 500 characters there.
+  - For a refusal of `porelod`'s, the refusal's name as `refusal`, its `parameters` as they came, and the words
+    of that error in the socket's own description as `description`, its parameters cut at 500 characters there.
   - Its call reads the planner again; once it can be offered, the call answers `offered: true`, the next
     `tools/list` holds the planner's tools, and `plannerStatus` is gone. A look that comes while another reads the
     description is told `READING`.
-  - A task socket without `SignFor` never shows it. A daemon method named `plannerStatus` stops `serve`; a
+  - A task socket without `SignFor` never shows it. A daemon call named `plannerStatus` stops `serve`; a
     planner operation of that name refuses the planner's description, as `DESCRIPTION_REFUSED`.
 - **Refusals.** A refusal of `SignFor`, such as `ServiceNotSigned`, `TaskUncertified` or `CertificateEnded`, is a
   JSON-RPC error (`-32603`) naming `NOT_SIGNED` and the refusal; nothing is sent to the planner. A planner's refusal,
@@ -325,11 +341,11 @@ them and the task form below. It reads no file of the planner's and holds no tok
 ## Checking it
 
 - `porelo-mcp --check [--daemon-socket <path>] [--limits <line>]` says whether it reaches the daemon, with the version
-  from `org.varlink.service.GetInfo` and the methods it is offered.
+  of porelod from `Info` and the calls it is offered.
 - The daemon socket is by default `$XDG_RUNTIME_DIR/porelo/porelod.sock`.
-- It exits 0 when it reached the daemon: `GetInfo` named a version and `GetInterfaceDescription` described
-  `org.fuin.porelo.Tasks1`. It exits 3, naming what it tried, when it did not, or when `XDG_RUNTIME_DIR` is unset or
+- It exits 0 when it reached the daemon: `Info` named a version and `GET /openapi` answered the
+  daemon's description. It exits 3, naming what it tried, when it did not, or when `XDG_RUNTIME_DIR` is unset or
   empty and no socket was given. It exits 2 for a wrong argument, and 64 for a refused limits line.
-- `tasks`, `planner` and `--check` take `--limits` as `serve` does, so a client that passes the line on to what it starts is never
-  refused for it; `tasks` and `--check` have no time limit of their own, and `planner` holds each request to the
-  planner within its limit times `services`.
+- `tasks`, `planner` and `--check` take `--limits` as `serve` does, so a client that passes the line on to what it
+  starts is never refused for it; `tasks` and `--check` have no time limit of their own, and `planner` holds each
+  request to the planner within its limit times `services`.

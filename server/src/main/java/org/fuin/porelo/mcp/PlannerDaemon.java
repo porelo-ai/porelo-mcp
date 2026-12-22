@@ -6,9 +6,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.StringJoiner;
 import java.util.function.Supplier;
-import org.fuin.porelo.wire.Json;
-import org.fuin.porelo.wire.JsonException;
-import org.fuin.porelo.wire.varlink.VarlinkException;
+import org.fuin.porelo.contracts.base.Json;
+import org.fuin.porelo.contracts.base.JsonException;
 import org.jspecify.annotations.Nullable;
 
 /** Forwards tools described by the planner to their REST operations. */
@@ -67,7 +66,7 @@ final class PlannerDaemon implements Daemon {
         try {
             answer = planner.call(request);
         } catch (Planner.Unavailable ex) {
-            throw new VarlinkException(ex.reason() + ": " + ex.getMessage(), ex);
+            throw new CallFailed(ex.reason() + ": " + ex.getMessage(), ex);
         } catch (IllegalArgumentException ex) {
             throw invalid("path", String.valueOf(ex.getMessage()));
         }
@@ -86,7 +85,7 @@ final class PlannerDaemon implements Daemon {
             if (wait != null) {
                 refused.put("retryAfter", wait);
             }
-            throw new VarlinkException(name, refused);
+            throw new CallFailed(name, refused);
         }
         if (answer.body().isEmpty()) {
             return Map.of();
@@ -111,7 +110,7 @@ final class PlannerDaemon implements Daemon {
         }
         final @Nullable String named = project.get();
         if (named == null) {
-            throw new VarlinkException(
+            throw new CallFailed(
                     Planner.Reason.NOT_SIGNED + ": the task's project is not known yet");
         }
         final Map<String, Object> filled = new LinkedHashMap<>(parameters);
@@ -206,7 +205,7 @@ final class PlannerDaemon implements Daemon {
         }
     }
 
-    private static VarlinkException invalid(String argument, String why) {
-        return new VarlinkException("InvalidArgument", Map.of("argument", argument, "why", why));
+    private static CallFailed invalid(String argument, String why) {
+        return new CallFailed("InvalidArgument", Map.of("argument", argument, "why", why));
     }
 }

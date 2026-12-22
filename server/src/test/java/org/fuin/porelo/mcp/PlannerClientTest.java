@@ -17,11 +17,11 @@ import java.util.Deque;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
-import org.fuin.porelo.planner.client.PlannerClient.Answer;
-import org.fuin.porelo.planner.client.PlannerClient.Call;
-import org.fuin.porelo.planner.client.PlannerClient.Header;
-import org.fuin.porelo.planner.client.PlannerClient.NoAnswer;
-import org.fuin.porelo.planner.client.PlannerClient.NotConnected;
+import org.fuin.porelo.contracts.http.CallFailedException;
+import org.fuin.porelo.contracts.http.HttpClient.Header;
+import org.fuin.porelo.contracts.http.HttpClient.PlainAnswer;
+import org.fuin.porelo.contracts.http.HttpClient.PlainRequest;
+import org.fuin.porelo.contracts.http.Limits;
 import org.fuin.porelo.planner.client.PlannerSignature;
 import org.fuin.porelo.planner.client.PlannerSockets;
 import org.fuin.porelo.wire.LimitFactors;
@@ -268,7 +268,7 @@ class PlannerClientTest {
     // carried out.
     @Test
     void aRunFindingNobodyIsNotRunningAndNothingIsSent() {
-        tasks.failures.add(new NotConnected("refused", null));
+        tasks.failures.add(notConnected());
 
         assertThat(unavailable(task(signing()), new Planner.Request("GET", "/p", null)).reason())
                 .isEqualTo(Planner.Reason.NOT_RUNNING);
@@ -340,8 +340,8 @@ class PlannerClientTest {
     // Harm: an agent told the planner may still carry out a call that never left, or the reverse.
     @Test
     void nothingSentIsNotRunningAndNoAnswerSaysThePlannerMayStillCarryItOut() {
-        planner.failures.add(new NotConnected("refused", null));
-        planner.failures.add(new NoAnswer(NoAnswer.Reason.TIMED_OUT, "timed out", null));
+        planner.failures.add(notConnected());
+        planner.failures.add(timedOut());
 
         final Planner.Unavailable notSent =
                 unavailable(person(), new Planner.Request("POST", "/p/changes", "{}"));
@@ -351,15 +351,15 @@ class PlannerClientTest {
         assertThat(notSent.reason()).isEqualTo(Planner.Reason.NOT_RUNNING);
         assertThat(notSent.getMessage()).contains("nothing was sent");
         assertThat(sent.reason()).isEqualTo(Planner.Reason.NO_ANSWER);
-        assertThat(sent.getMessage()).contains("TIMED_OUT", "may still carry it out");
+        assertThat(sent.getMessage()).contains("WHOLE_DEADLINE", "may still carry it out");
     }
 
     // Harm: an agent whose save lost its answer makes it twice, since it was not told its key makes
     // the repeat safe, or was told so for a save that carried none.
     @Test
     void aLostAnswerNamesTheKeyAsTheWayBackOnlyForASaveThatCarriedOneAndIsSentOnce() {
-        planner.failures.add(new NoAnswer(NoAnswer.Reason.TIMED_OUT, "timed out", null));
-        planner.failures.add(new NoAnswer(NoAnswer.Reason.TIMED_OUT, "timed out", null));
+        planner.failures.add(timedOut());
+        planner.failures.add(timedOut());
 
         final Planner.Unavailable keyed =
                 unavailable(
@@ -388,13 +388,13 @@ class PlannerClientTest {
     // Harm: an agent told a call may have been carried out when only the run's read failed.
     @Test
     void aRunThatCannotBeReadSaysTheCallWasNotSent() {
-        tasks.failures.add(new NoAnswer(NoAnswer.Reason.MALFORMED, "31 bytes", null));
+        tasks.runs.add(new byte[31]);
 
         final Planner.Unavailable failed =
                 unavailable(task(signing()), new Planner.Request("POST", "/p/changes", "{}"));
 
         assertThat(failed.reason()).isEqualTo(Planner.Reason.NO_ANSWER);
-        assertThat(failed.getMessage()).contains("MALFORMED", "was not sent");
+        assertThat(failed.getMessage()).contains("status 200, 31 bytes", "was not sent");
         assertThat(seen).containsExactly("tasks GET /run");
     }
 
@@ -534,13 +534,23 @@ class PlannerClientTest {
         return failed;
     }
 
-    private static Answer answer(int status, String body, String... headers) {
+    private static PlainAnswer answer(int status, String body, String... headers) {
         final List<Header> list = new ArrayList<>();
         list.add(new Header("Content-Type", "application/json"));
         for (int i = 0; i < headers.length; i += 2) {
             list.add(new Header(headers[i], headers[i + 1]));
         }
-        return new Answer(status, list, body.getBytes(StandardCharsets.UTF_8));
+        return new PlainAnswer(status, list, body.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static CallFailedException notConnected() {
+        return new CallFailedException(
+                CallFailedException.Why.NOT_CONNECTED, false, null, "refused", null);
+    }
+
+    private static CallFailedException timedOut() {
+        return new CallFailedException(
+                CallFailedException.Why.WHOLE_DEADLINE, true, null, "timed out", null);
     }
 
     private static byte[] filled(int value) {
@@ -554,11 +564,11 @@ class PlannerClientTest {
 
         private final String name;
 
-        final Deque<Answer> answers = new ArrayDeque<>();
+        final Deque<PlainAnswer> answers = new ArrayDeque<>();
 
         final Deque<byte[]> runs = new ArrayDeque<>();
 
-        final Deque<Exception> failures = new ArrayDeque<>();
+        final Deque<CallFailedException> failures = new ArrayDeque<>();
 
         final List<Duration> deadlines = new ArrayList<>();
 
@@ -567,46 +577,48 @@ class PlannerClientTest {
         }
 
         @Override
-        public Answer call(Call call, Duration deadline) throws NotConnected, NoAnswer {
-            deadlines.add(deadline);
+        public PlainAnswer call(PlainRequest request, Limits limits) throws CallFailedException {
+            deadlines.add(limits.whole());
+            assertThat(limits.largestAnswer()).as("the bound of an answer").isEqualTo(16 << 20);
+            if (request.target().equals("/run")) {
+                seen.add(name + " " + request.method() + " /run");
+                fail();
+                final byte @Nullable [] run = runs.poll();
+                if (run == null) {
+                    throw new AssertionError("no run left on " + name);
+                }
+                return new PlainAnswer(200, List.of(), run);
+            }
             fail();
+            final byte @Nullable [] body = request.body();
             seen.add(
                     name
                             + " "
-                            + call.method()
+                            + request.method()
                             + " "
-                            + call.target()
+                            + request.target()
                             + " "
-                            + call.headers().stream().map(Header::name).toList()
-                            + (call.contentType() == null ? "" : " " + call.contentType())
+                            + request.headers().stream()
+                                    .map(Header::name)
+                                    .filter(header -> !header.equals("Content-Type"))
+                                    .toList()
+                            + request.headers().stream()
+                                    .filter(header -> header.name().equals("Content-Type"))
+                                    .map(header -> " " + header.value())
+                                    .collect(java.util.stream.Collectors.joining())
                             + " "
-                            + new String(call.body(), StandardCharsets.UTF_8));
-            final @Nullable Answer next = answers.poll();
+                            + (body == null ? "" : new String(body, StandardCharsets.UTF_8)));
+            final @Nullable PlainAnswer next = answers.poll();
             if (next == null) {
                 throw new AssertionError("no answer left on " + name);
             }
             return next;
         }
 
-        @Override
-        public byte[] run(Duration deadline) throws NotConnected, NoAnswer {
-            deadlines.add(deadline);
-            seen.add(name + " GET /run");
-            fail();
-            final byte @Nullable [] next = runs.poll();
-            if (next == null) {
-                throw new AssertionError("no run left on " + name);
-            }
-            return next;
-        }
-
-        private void fail() throws NotConnected, NoAnswer {
-            final @Nullable Exception failure = failures.poll();
-            if (failure instanceof NotConnected notConnected) {
-                throw notConnected;
-            }
-            if (failure instanceof NoAnswer noAnswer) {
-                throw noAnswer;
+        private void fail() throws CallFailedException {
+            final @Nullable CallFailedException failure = failures.poll();
+            if (failure != null) {
+                throw failure;
             }
         }
     }

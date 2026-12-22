@@ -9,8 +9,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
-import org.fuin.porelo.wire.Json;
-import org.fuin.porelo.wire.varlink.VarlinkServer;
+import org.fuin.porelo.contracts.base.Json;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -95,15 +94,15 @@ class StartResultTest {
     @Test
     void aStreamedStartEndsWithTheAnswerAsItsText() throws Exception {
         Map<String, Object> last = reply("done: 3 commits", "ANSWER", null);
-        VarlinkServer.Method start =
-                (caller, parameters, replies) -> {
+        StandInDaemon.Method start =
+                (parameters, replies) -> {
                     if (replies.streaming()) {
                         replies.more(Map.of("runLine", "{\"type\":\"assistant\"}"));
                     }
                     replies.last(last);
                 };
         try (var daemon =
-                new StandInDaemon(directory, StandInDaemon.tasks1(), Map.of("Start", start))) {
+                new StandInDaemon(directory, StandInDaemon.document(), Map.of("Start", start))) {
             List<String> sent = new CopyOnWriteArrayList<>();
             McpSession session = session(daemon);
             try (Streams streams =
@@ -141,8 +140,8 @@ class StartResultTest {
     }
 
     private StandInDaemon standIn(Map<String, Object> reply) throws Exception {
-        VarlinkServer.Method start = (caller, parameters, replies) -> replies.last(reply);
-        return new StandInDaemon(directory, StandInDaemon.tasks1(), Map.of("Start", start));
+        StandInDaemon.Method start = (parameters, replies) -> replies.last(reply);
+        return new StandInDaemon(directory, StandInDaemon.document(), Map.of("Start", start));
     }
 
     private static Map<?, ?> start(StandInDaemon daemon) throws Exception {
@@ -159,10 +158,7 @@ class StartResultTest {
     }
 
     private static McpSession session(StandInDaemon daemon) throws Exception {
-        return new McpSession(
-                Tool.of(VarlinkIdl.parse(StandInDaemon.tasks1())),
-                new SocketDaemon(daemon.socket()),
-                "0");
+        return new McpSession(StandInDaemon.tools(), daemon.reached(), "0");
     }
 
     private static List<String> texts(Map<?, ?> answer) {

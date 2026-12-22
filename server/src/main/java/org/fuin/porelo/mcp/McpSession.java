@@ -3,9 +3,8 @@ package org.fuin.porelo.mcp;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import org.fuin.porelo.wire.Json;
-import org.fuin.porelo.wire.JsonException;
-import org.fuin.porelo.wire.varlink.VarlinkException;
+import org.fuin.porelo.contracts.base.Json;
+import org.fuin.porelo.contracts.base.JsonException;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -316,7 +315,7 @@ public final class McpSession {
         final @Nullable Tool tool;
         try {
             tool = toolbox.tool(name);
-        } catch (VarlinkException ex) {
+        } catch (CallFailed ex) {
             return error(id, INTERNAL_ERROR, String.valueOf(ex.getMessage()));
         }
         if (tool == null) {
@@ -373,7 +372,7 @@ public final class McpSession {
         final Map<String, Object> reply;
         try {
             reply = toolbox.daemon(tool).call(tool.method(), given, cancellation);
-        } catch (VarlinkException ex) {
+        } catch (CallFailed ex) {
             return failed(id, ex, modern);
         }
         return result(id, toolResult(reply, false, modern, toolbox.runResults(tool)));
@@ -404,21 +403,21 @@ public final class McpSession {
                             given,
                             reply -> streams.send(cancellation, progress(token, ++count[0], reply)),
                             cancellation);
-        } catch (VarlinkException ex) {
+        } catch (CallFailed ex) {
             return failed(id, ex, modern);
         }
         return result(id, toolResult(last, false, modern, toolbox.runResults(tool)));
     }
 
     /** A daemon's refusal as the tool's error, or a broken connection as a protocol error. */
-    private String failed(Object id, VarlinkException ex, boolean modern) {
-        final String refusal = ex.getErrorName();
+    private String failed(Object id, CallFailed ex, boolean modern) {
+        final String refusal = ex.refusal();
         if (refusal == null) {
             return error(id, INTERNAL_ERROR, String.valueOf(ex.getMessage()));
         }
         final Map<String, Object> refused = new LinkedHashMap<>();
         refused.put("error", refusal);
-        final Map<String, Object> refusedWith = ex.getParameters();
+        final Map<String, Object> refusedWith = ex.parameters();
         refused.put("parameters", refusedWith == null ? Map.of() : refusedWith);
         return result(id, toolResult(refused, true, modern, false));
     }

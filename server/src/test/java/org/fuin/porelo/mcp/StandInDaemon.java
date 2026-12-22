@@ -1,189 +1,267 @@
 package org.fuin.porelo.mcp;
 
 import java.io.IOException;
+import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
-import org.fuin.porelo.wire.varlink.Allowed;
-import org.fuin.porelo.wire.varlink.VarlinkServer;
+import java.util.function.BiPredicate;
+import org.fuin.porelo.contracts.base.Json;
+import org.fuin.porelo.contracts.http.standin.Answering;
+import org.fuin.porelo.contracts.http.standin.HttpStandIn;
+import org.fuin.porelo.contracts.http.standin.Received;
 
-/** A daemon for the tests: a real Varlink server on a Unix socket, serving a given description. */
+/** The daemon for the tests: porelo-contracts' stand-in with the daemon's own document. */
 final class StandInDaemon implements AutoCloseable {
 
-    /**
-     * The real interface as porelo describes it on a socket that signs for no service: the person's
-     * own, or a task's whose project names none under {@code signed}.
-     */
-    static String tasks1() throws IOException {
-        final String whole = tasks1Signing();
-        final int method = whole.indexOf("\nmethod " + TaskSigner.NAME + "(");
-        if (method < 0) {
-            throw new IllegalStateException("Tasks1 declares no " + TaskSigner.NAME);
+    /** One call of the daemon; a {@link CallFailed} with a refusal is answered as that error. */
+    @FunctionalInterface
+    interface Method {
+        void call(Map<String, Object> parameters, Replies replies) throws IOException;
+    }
+
+    /** What a call answers, once or as a stream, as its caller asked. */
+    static final class Replies {
+
+        private final Received received;
+        private final Answering answering;
+
+        private Replies(Received received, Answering answering) {
+            this.received = received;
+            this.answering = answering;
         }
-        int start = method;
-        while (start > 0 && whole.startsWith("\n#", whole.lastIndexOf('\n', start - 1))) {
-            start = whole.lastIndexOf('\n', start - 1);
+
+        boolean streaming() {
+            return "text/event-stream".equals(received.header("Accept"));
         }
-        final int end = whole.indexOf('\n', method + 1);
-        return whole.substring(0, start) + (end < 0 ? "" : whole.substring(end + 1));
+
+        void more(Map<String, Object> reply) throws IOException {
+            answering.more(reply);
+        }
+
+        void last(Map<String, Object> reply) throws IOException {
+            if (streaming()) {
+                answering.last(reply);
+            } else {
+                answering.document(reply);
+            }
+        }
+
+        /** Sends nothing further and returns once the caller closed its connection. */
+        void awaitGone() {
+            answering.nothing();
+        }
+
+        /** Answers 200 with a text that need not be JSON. */
+        void text(String text) throws IOException {
+            answering.raw(200, List.of(), text.getBytes(StandardCharsets.UTF_8));
+        }
+
+        /** Closes the connection with the answer or the stream unfinished. */
+        void breakOff() {
+            answering.breakOff();
+        }
+    }
+
+    /** The daemon's document on a socket that signs for no service, the person's own among them. */
+    static String document() throws IOException {
+        return only((id, operation) -> !id.equals(TaskSigner.NAME));
+    }
+
+    /** The document on a task's socket whose project names a service under {@code signed}. */
+    static String signing() throws IOException {
+        return whole("daemon-task.json");
     }
 
     /**
-     * The real interface, as porelo served it at the commit named beside it, on a task's socket
-     * whose project names a service under {@code signed}.
+     * The document on a task's socket whose project lists a service under {@code signed} and has no
+     * {@code mcp} section: no call but {@code SignFor}, every schema kept.
      */
-    static String tasks1Signing() throws IOException {
-        try (var in =
-                StandInDaemon.class.getResourceAsStream(
-                        "/varlink/org.fuin.porelo.Tasks1.varlink")) {
+    static String signForAlone() throws IOException {
+        return only(
+                "daemon-task.json",
+                (id, operation) ->
+                        Set.of(TaskSigner.NAME, OpenApiTools.INFO, "getDescription").contains(id));
+    }
+
+    /**
+     * The document with the named calls marked for agents, whatever the contract says of them: for
+     * tests of the protocol, which need a streaming or writing tool, not of the markers.
+     */
+    static String meant(String... names) throws IOException {
+        final Set<String> wanted = Set.of(names);
+        final Set<String> found = new java.util.HashSet<>();
+        final String document =
+                only(
+                        (id, operation) -> {
+                            if (wanted.contains(id)) {
+                                operation.put("x-mcp", true);
+                                found.add(id);
+                            }
+                            return !id.equals(TaskSigner.NAME);
+                        });
+        if (!found.equals(wanted)) {
+            throw new IllegalArgumentException("The contract has not all of " + wanted);
+        }
+        return document;
+    }
+
+    /** The calls a document marks for agents, read from the document alone. */
+    static List<String> meantIn(String document) {
+        return idsIn(document, operation -> Boolean.TRUE.equals(operation.get("x-mcp")));
+    }
+
+    /** Every operation of a document, by the name it is called with. */
+    static List<String> idsIn(
+            String document, java.util.function.Predicate<Map<String, Object>> which) {
+        final List<String> ids = new java.util.ArrayList<>();
+        for (final Object path :
+                object(object(Json.parseDecimals(document)).get("paths")).values()) {
+            for (final Object each : object(path).values()) {
+                final Map<String, Object> operation = object(each);
+                if (which.test(operation)) {
+                    ids.add((String) operation.get("operationId"));
+                }
+            }
+        }
+        return ids;
+    }
+
+    /** A document's operations a test keeps, which may change each. */
+    static String only(BiPredicate<String, Map<String, Object>> keep) throws IOException {
+        return only("daemon.json", keep);
+    }
+
+    private static String only(String name, BiPredicate<String, Map<String, Object>> keep)
+            throws IOException {
+        final Map<String, Object> document = object(Json.parseDecimals(whole(name)));
+        object(document.get("paths"))
+                .values()
+                .removeIf(
+                        path ->
+                                object(path).values().stream()
+                                        .map(StandInDaemon::object)
+                                        .noneMatch(
+                                                each ->
+                                                        keep.test(
+                                                                (String) each.get("operationId"),
+                                                                each)));
+        return Json.write(document);
+    }
+
+    /** A document as porelo-mcp reads it. */
+    static OpenApiTools.DaemonDescription read(String document) {
+        return OpenApiTools.ofDaemon(document, new PrintStream(System.err, true));
+    }
+
+    /**
+     * Every call of the daemon as a tool, whatever its marker: for tests of the protocol, which
+     * call what they need.
+     */
+    static List<Tool> tools() throws IOException {
+        return read(only(
+                        (id, operation) -> {
+                            operation.put("x-mcp", true);
+                            return !id.equals(TaskSigner.NAME);
+                        }))
+                .tools();
+    }
+
+    private static String whole(String name) throws IOException {
+        try (var in = StandInDaemon.class.getResourceAsStream("/porelo-contracts/" + name)) {
             if (in == null) {
-                throw new IllegalStateException(
-                        "The Tasks1 interface is not among the test resources");
+                throw new IllegalStateException("The daemon's document is not on the class path");
             }
             return new String(in.readAllBytes(), StandardCharsets.UTF_8);
         }
     }
 
-    /**
-     * The real interface as porelo describes it on a task's socket whose project lists a service
-     * under {@code signed} and has no {@code mcp} section: every method but {@code SignFor} left
-     * out with its comment, every type and error kept.
-     */
-    static String tasks1SignForAlone() throws IOException {
-        final String whole = tasks1Signing();
-        final StringBuilder kept = new StringBuilder();
-        int at = 0;
-        while (true) {
-            final int method = whole.indexOf("\nmethod ", at);
-            if (method < 0) {
-                kept.append(whole, at, whole.length());
-                return kept.toString();
-            }
-            int start = method;
-            while (start > 0 && whole.startsWith("\n#", whole.lastIndexOf('\n', start - 1))) {
-                start = whole.lastIndexOf('\n', start - 1);
-            }
-            final int end = endOfMethod(whole, method + 1);
-            final boolean signFor = whole.startsWith("method " + TaskSigner.NAME + "(", method + 1);
-            kept.append(whole, at, signFor ? end : start);
-            at = end;
-        }
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> object(Object value) {
+        return (Map<String, Object>) value;
     }
 
-    /**
-     * Where a method's declaration ends: after its parameters and, when it has them, its replies.
-     */
-    private static int endOfMethod(String text, int from) {
-        int at = closing(text, text.indexOf('(', from));
-        int next = at;
-        while (next < text.length() && Character.isWhitespace(text.charAt(next))) {
-            next++;
-        }
-        if (text.startsWith("->", next)) {
-            at = closing(text, text.indexOf('(', next));
-        }
-        final int line = text.indexOf('\n', at);
-        return line < 0 ? text.length() : line;
-    }
-
-    /** The index just after the parenthesis that closes the one at {@code open}. */
-    private static int closing(String text, int open) {
-        int depth = 0;
-        for (int i = open; i < text.length(); i++) {
-            if (text.charAt(i) == '(') {
-                depth++;
-            } else if (text.charAt(i) == ')' && --depth == 0) {
-                return i + 1;
-            }
-        }
-        throw new IllegalStateException("An unclosed parenthesis in Tasks1 at " + open);
-    }
-
-    /**
-     * The pinned Tasks1 with the named methods marked for agents, whatever the pin says of them:
-     * for tests of the protocol, which need a streaming or writing tool, not of the markers.
-     */
-    static String tasks1Meant(String... names) throws IOException {
-        String text = tasks1();
-        for (String name : names) {
-            String method = "\nmethod " + name + "(";
-            int at = text.indexOf(method);
-            if (at < 0) {
-                throw new IllegalArgumentException("Tasks1 declares no method " + name);
-            }
-            int lineStart = text.lastIndexOf('\n', at - 1) + 1;
-            String above = text.substring(lineStart, at);
-            text =
-                    above.startsWith("# " + AgentMarker.WORD + ":")
-                            ? text.substring(0, lineStart) + "# x-mcp: true" + text.substring(at)
-                            : text.substring(0, at) + "\n# x-mcp: true" + text.substring(at);
-        }
-        return text;
-    }
-
-    /** The methods a description marks for agents, read from its text alone. */
-    static List<String> meantIn(String description) {
-        List<String> meant = new java.util.ArrayList<>();
-        java.util.regex.Matcher marked =
-                java.util.regex.Pattern.compile("\n# x-mcp: true\nmethod (\\w+)\\(")
-                        .matcher(description);
-        while (marked.find()) {
-            meant.add(marked.group(1));
-        }
-        return meant;
-    }
-
-    /** The calls the stand-in received, as method and parameters. */
+    /** The calls the stand-in received, as name and parameters. */
     final List<Map.Entry<String, Map<String, Object>>> calls = new CopyOnWriteArrayList<>();
 
-    private final VarlinkServer server;
-    private final Thread thread;
-    private final Path socket;
+    private final HttpStandIn server;
 
-    /** Serves a description, with handlers by method name without the interface. */
-    StandInDaemon(Path directory, String description, Map<String, VarlinkServer.Method> methods) {
-        this(directory, "org.fuin.porelo.Tasks1", description, "9.9.9-standin", methods);
+    /** Serves a document, with what answers each call by its name. */
+    StandInDaemon(Path directory, String document, Map<String, Method> methods) throws IOException {
+        this(directory, document, "9.9.9-standin", methods);
     }
 
-    /** Serves a description under an interface name, reporting a version. */
-    StandInDaemon(
-            Path directory,
-            String interfaceName,
-            String description,
-            String version,
-            Map<String, VarlinkServer.Method> methods) {
-        socket = directory.resolve("daemon.sock");
-        server =
-                new VarlinkServer(socket, interfaceName)
-                        .describedBy(description)
-                        .reporting(version);
-        for (Map.Entry<String, VarlinkServer.Method> method : methods.entrySet()) {
-            final String name = method.getKey();
-            final VarlinkServer.Method handler = method.getValue();
-            // porelo-mcp runs under the account that owns the stand-in's socket, so every caller
-            // here is its owner, whether the test plays the person's socket or a task's.
-            server.method(
-                    name,
-                    Allowed.OWNER,
-                    (caller, parameters, replies) -> {
-                        calls.add(Map.entry("org.fuin.porelo.Tasks1." + name, parameters));
-                        handler.call(caller, parameters, replies);
-                    });
+    /** Serves a document, its {@code Info} naming a version. */
+    StandInDaemon(Path directory, String document, String version, Map<String, Method> methods)
+            throws IOException {
+        server = HttpStandIn.at(directory.resolve("daemon.sock")).describing(document);
+        final Map<String, OpenApiTools.Route> routes = routes(document);
+        on(
+                routes,
+                OpenApiTools.INFO,
+                (parameters, replies) -> replies.last(Map.of("version", version)));
+        methods.forEach((name, method) -> on(routes, name, counted(name, method)));
+    }
+
+    private static Map<String, OpenApiTools.Route> routes(String document) {
+        try {
+            return read(document).routes();
+        } catch (IllegalArgumentException ex) {
+            // A test serves what is no description; then there is nothing to call.
+            return Map.of();
         }
-        thread = new Thread(server, "stand-in daemon");
-        thread.setDaemon(true);
-        thread.start();
+    }
+
+    private Method counted(String name, Method method) {
+        return (parameters, replies) -> {
+            calls.add(Map.entry(name, parameters));
+            method.call(parameters, replies);
+        };
+    }
+
+    private void on(Map<String, OpenApiTools.Route> routes, String name, Method method) {
+        final OpenApiTools.Route route = routes.get(name);
+        if (route == null) {
+            return;
+        }
+        server.on(
+                "POST",
+                route.path(),
+                (received, answering) -> {
+                    try {
+                        method.call(
+                                object(
+                                        Json.parseDecimals(
+                                                new String(
+                                                        received.body(), StandardCharsets.UTF_8))),
+                                new Replies(received, answering));
+                    } catch (CallFailed ex) {
+                        final String refusal = ex.refusal();
+                        final Map<String, Object> parameters = ex.parameters();
+                        if (refusal == null || parameters == null) {
+                            throw ex;
+                        }
+                        answering.error(refusal, 409, parameters);
+                    }
+                });
+    }
+
+    /** The daemon as porelo-mcp reaches it, its description read. */
+    SocketDaemon reached() {
+        final SocketDaemon daemon = new SocketDaemon(socket());
+        daemon.describe(new PrintStream(System.err, true));
+        return daemon;
     }
 
     Path socket() {
-        return socket;
+        return server.socket();
     }
 
     @Override
-    public void close() throws InterruptedException {
+    public void close() {
         server.close();
-        thread.join(5_000);
     }
 }

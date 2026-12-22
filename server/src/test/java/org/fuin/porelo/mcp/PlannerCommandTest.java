@@ -13,7 +13,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
-import org.fuin.porelo.wire.Json;
+import org.fuin.porelo.contracts.base.Json;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -427,7 +427,8 @@ class PlannerCommandTest {
     }
 
     static String description() throws IOException {
-        try (var in = PlannerCommandTest.class.getResourceAsStream("/openapi/planner.json")) {
+        try (var in =
+                PlannerCommandTest.class.getResourceAsStream("/porelo-contracts/planner.json")) {
             if (in == null) {
                 throw new IllegalStateException("The planner's description is not a test resource");
             }

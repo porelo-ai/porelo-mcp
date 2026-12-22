@@ -46,9 +46,9 @@ log say?" The agent calls the tools `List` and `Tail`, and Porelo answers.
 
 ## A short technical overview
 
-- **The tools are generated, never written by hand**: from the interface Porelo's daemon describes at run time,
-  every method marked for agents, and from the planner's OpenAPI description, every operation marked for agents. A
-  method or operation added there and marked arrives as a tool without a change here.
+- **The tools are generated, never written by hand**: from the OpenAPI description Porelo's daemon serves at
+  run time, every call marked for agents, and from the planner's OpenAPI description, every operation marked for
+  agents. A call or operation added there and marked arrives as a tool without a change here.
 - **It holds no rule of its own** and passes every call on unchanged. For a task it serves MCP over HTTP on a Unix
   socket only the person's own account can open, with a token, and never listens on a network port; on your own
   computer it speaks over standard input and output.

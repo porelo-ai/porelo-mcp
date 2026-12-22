@@ -12,7 +12,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Pattern;
-import org.fuin.porelo.wire.Json;
+import org.fuin.porelo.contracts.base.Json;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -136,13 +137,12 @@ class OpenApiToolsTest {
         assertThat(object(outlineInput.get("state")).get("type"))
                 .as("a filter is repeatable")
                 .isEqualTo("array");
+        Map<String, Object> outlineRoot = tools.get("getOutline").outputSchema();
         Map<String, Object> outline =
-                object(
-                        object(tools.get("getOutline").outputSchema().get("$defs"))
-                                .get("components/schemas/Outline"));
-        assertThat(object(object(outline.get("properties")).get("next")).get("type"))
+                object(object(outlineRoot.get("$defs")).get("components/schemas/Outline"));
+        assertThat(types(outlineRoot, object(object(outline.get("properties")).get("next"))))
                 .as("the output schema admits the last page's null cursor")
-                .isEqualTo(List.of("string", "null"));
+                .containsExactlyInAnyOrder("string", "null");
     }
 
     // Harm: a tool that saves takes no key, so an agent whose answer was lost makes the save twice,
@@ -197,9 +197,9 @@ class OpenApiToolsTest {
         Map<String, Object> members = object(request.get("properties"));
         for (String part : List.of("acceptance", "toBeChecked", "plan", "openQuestions")) {
             assertThat(members).as("the story's part %s", part).containsKey(part);
-            assertThat(resolve(input, object(members.get(part))).get("type"))
+            assertThat(types(input, object(members.get(part))))
                     .as("a text, or null that removes the part %s", part)
-                    .isEqualTo(List.of("string", "null"));
+                    .containsExactlyInAnyOrder("string", "null");
         }
         for (String lead : List.of("covers", "whatMustBeTrue")) {
             assertThat(members).as("the story's lead %s", lead).containsKey(lead);
@@ -218,9 +218,9 @@ class OpenApiToolsTest {
         assertThat(resolve(input, object(section.get("heading"))).get("type"))
                 .as("a section's heading")
                 .isEqualTo("string");
-        assertThat(resolve(input, object(section.get("text"))).get("type"))
+        assertThat(types(input, object(section.get("text"))))
                 .as("a section's text, or null that removes it with its heading")
-                .isEqualTo(List.of("string", "null"));
+                .containsExactlyInAnyOrder("string", "null");
     }
 
     // Harm: an agent's client refuses windows or macos before the planner sees them, or lets a
@@ -311,7 +311,7 @@ class OpenApiToolsTest {
                 ending.get("allOf") instanceof List<?> all && all.size() == 1
                         ? resolve(save.outputSchema(), object(all.getFirst()))
                         : ending;
-        assertThat(list(named.get("enum")))
+        assertThat(list(named.get("examples")))
                 .as("the endings doc/planner-mcp.md says what to do after, none missing there")
                 .containsExactlyInAnyOrder(
                         "SAVED", "NEEDLESS", "REFUSED", "UNKNOWN", "HELD", "NOT_SENT");
@@ -867,16 +867,16 @@ class OpenApiToolsTest {
     // Harm: hostile descriptions exhaust the stack or memory during discovery.
     @Test
     void oversizedAndDeeplyNestedDescriptionsAreRefusedBeforeParsing() {
-        assertThatThrownBy(() -> OpenApiTools.of(" ".repeat(VarlinkIdl.MAX_LENGTH + 1)))
+        assertThatThrownBy(() -> OpenApiTools.of(" ".repeat(OpenApiTools.MAX_LENGTH + 1)))
                 .as("the description has a bounded length")
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("length");
         assertThatThrownBy(
                         () ->
                                 OpenApiTools.of(
-                                        "[".repeat(VarlinkIdl.MAX_DEPTH + 1)
+                                        "[".repeat(OpenApiTools.MAX_DEPTH + 1)
                                                 + "0"
-                                                + "]".repeat(VarlinkIdl.MAX_DEPTH + 1)))
+                                                + "]".repeat(OpenApiTools.MAX_DEPTH + 1)))
                 .as("nesting is bounded before the JSON reader recurses")
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("depth");
@@ -885,7 +885,8 @@ class OpenApiToolsTest {
     static Map<String, Object> fixture() throws Exception {
         try (InputStream in =
                 Objects.requireNonNull(
-                        OpenApiToolsTest.class.getResourceAsStream("/openapi/planner.json"))) {
+                        OpenApiToolsTest.class.getResourceAsStream(
+                                "/porelo-contracts/planner.json"))) {
             return object(Json.parseExact(new String(in.readAllBytes(), StandardCharsets.UTF_8)));
         }
     }
@@ -900,11 +901,26 @@ class OpenApiToolsTest {
 
     /** Whether a body takes requestKey, in each of its forms when it has several. */
     private static boolean everyFormTakesAKey(Map<String, Object> root, Map<String, Object> body) {
-        if (body.get("oneOf") instanceof List<?> forms) {
+        if (forms(body) instanceof List<?> forms) {
             return forms.stream()
                     .allMatch(form -> everyFormTakesAKey(root, resolve(root, object(form))));
         }
         return object(body.get("properties")).containsKey("requestKey");
+    }
+
+    private static @Nullable Object forms(Map<String, Object> schema) {
+        return schema.containsKey("oneOf") ? schema.get("oneOf") : schema.get("anyOf");
+    }
+
+    /** Every type a schema takes, however it writes them. */
+    private static List<Object> types(Map<String, Object> root, Map<String, Object> schema) {
+        final Map<String, Object> resolved = resolve(root, schema);
+        if (forms(resolved) instanceof List<?> forms) {
+            return forms.stream().flatMap(form -> types(root, object(form)).stream()).toList();
+        }
+        return resolved.get("type") instanceof List<?> several
+                ? List.copyOf(several)
+                : List.of(resolved.get("type"));
     }
 
     private static Map<String, Object> member(

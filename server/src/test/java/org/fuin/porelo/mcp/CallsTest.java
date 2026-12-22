@@ -7,9 +7,7 @@ import static org.fuin.porelo.mcp.ContractToolsTest.result;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
-import org.fuin.porelo.wire.Json;
-import org.fuin.porelo.wire.varlink.VarlinkException;
-import org.fuin.porelo.wire.varlink.VarlinkServer;
+import org.fuin.porelo.contracts.base.Json;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -25,10 +23,10 @@ class CallsTest {
     // a wrong belief.
     @Test
     void aRefusalOfTheDaemonReachesTheAgentWithItsNameAndParametersUnchanged() throws Exception {
-        VarlinkServer.Method refuse =
-                (caller, parameters, replies) -> {
-                    throw new VarlinkException(
-                            "org.fuin.porelo.Tasks1.EarlierWorkWaits",
+        StandInDaemon.Method refuse =
+                (parameters, replies) -> {
+                    throw new CallFailed(
+                            "EarlierWorkWaits",
                             Map.of("task", "t-1", "commit", "abc123", "subject", "Fix the gate"));
                 };
         try (var daemon = standIn(Map.of("Stop", refuse))) {
@@ -45,7 +43,7 @@ class CallsTest {
                     .isEqualTo(
                             Map.of(
                                     "error",
-                                    "org.fuin.porelo.Tasks1.EarlierWorkWaits",
+                                    "EarlierWorkWaits",
                                     "parameters",
                                     Map.of(
                                             "task",
@@ -59,8 +57,7 @@ class CallsTest {
                     .isEqualTo(answer.get("structuredContent"));
             assertThat(daemon.calls)
                     .as("the call reached the daemon with the agent's arguments")
-                    .containsExactly(
-                            Map.entry("org.fuin.porelo.Tasks1.Stop", Map.of("task", "t-1")));
+                    .containsExactly(Map.entry("Stop", Map.of("task", "t-1")));
         }
     }
 
@@ -80,7 +77,7 @@ class CallsTest {
             assertThat(answer.get("isError")).as("the daemon refused").isEqualTo(true);
             assertThat(((Map<?, ?>) answer.get("structuredContent")).get("error"))
                     .as("the daemon's own refusal; Logs is not registered on the stand-in")
-                    .isEqualTo("org.varlink.service.MethodNotFound");
+                    .isEqualTo("MethodNotFound");
             assertThat(daemon.calls).as("the stand-in's own handlers saw nothing").isEmpty();
         }
     }
@@ -89,8 +86,12 @@ class CallsTest {
     // reached.
     @Test
     void aDaemonThatCannotBeReachedIsAnInternalErrorNamingItsSocket() throws Exception {
-        Path missing = directory.resolve("nobody-here.sock");
-        McpSession session = new McpSession(tools(), new SocketDaemon(missing), "0");
+        Path missing;
+        McpSession session;
+        try (var daemon = standIn(Map.of())) {
+            missing = daemon.socket();
+            session = session(daemon);
+        }
 
         Map<?, ?> response =
                 (Map<?, ?>) Json.parseDecimals(session.handle(call(3, "List", Map.of())));
@@ -115,10 +116,7 @@ class CallsTest {
             McpSession session = session(daemon);
 
             Map<?, ?> response =
-                    (Map<?, ?>)
-                            Json.parseDecimals(
-                                    session.handle(
-                                            call(4, "org.varlink.service.GetInfo", Map.of())));
+                    (Map<?, ?>) Json.parseDecimals(session.handle(call(4, "GetInfo", Map.of())));
 
             assertThat(((Map<?, ?>) response.get("error")).get("code"))
                     .as("invalid params: no such tool")
@@ -159,8 +157,8 @@ class CallsTest {
     @Test
     void wholeNumbersOfAReplyAndARefusalReachTheAgentWrittenAsTheDaemonWroteThem()
             throws Exception {
-        VarlinkServer.Method reply =
-                (caller, parameters, replies) ->
+        StandInDaemon.Method reply =
+                (parameters, replies) ->
                         replies.last(
                                 Map.of(
                                         "count",
@@ -171,11 +169,10 @@ class CallsTest {
                                         0.5,
                                         "bytes",
                                         9007199254740993L));
-        VarlinkServer.Method refuse =
-                (caller, parameters, replies) -> {
-                    throw new VarlinkException(
-                            "org.fuin.porelo.Tasks1.TooLarge",
-                            Map.of("limit", 67108864L, "bytes", 9007199254740993L));
+        StandInDaemon.Method refuse =
+                (parameters, replies) -> {
+                    throw new CallFailed(
+                            "TooLarge", Map.of("limit", 67108864L, "bytes", 9007199254740993L));
                 };
         try (var daemon = standIn(Map.of("List", reply, "Stop", refuse))) {
             McpSession session = session(daemon);
@@ -202,11 +199,10 @@ class CallsTest {
     // Harm: a start the daemon finishes reported to the agent as failed, because porelo-mcp gave
     // up waiting before the daemon's work was done; the agent then starts it again.
     @Test
-    void aCallTheDaemonWorksOnLongerThanTheWireDefaultIsAnsweredWithItsReply() throws Exception {
-        final java.time.Duration works =
-                org.fuin.porelo.wire.varlink.VarlinkClient.DEFAULT_DEADLINE.plusSeconds(3);
-        VarlinkServer.Method start =
-                (caller, parameters, replies) -> {
+    void aCallTheDaemonWorksOnLongerThanAQuestionMayTakeIsAnsweredWithItsReply() throws Exception {
+        final java.time.Duration works = SocketDaemon.ASK.plusSeconds(3);
+        StandInDaemon.Method start =
+                (parameters, replies) -> {
                     try {
                         Thread.sleep(works);
                     } catch (InterruptedException ex) {
@@ -232,30 +228,27 @@ class CallsTest {
     // Harm: an agent told of a broken daemon connection without learning which daemon it was.
     @Test
     void aDaemonThatClosesOrAnswersGarbageIsAnInternalErrorNamingItsSocket() throws Exception {
-        for (String answered : List.of("", "not json\0")) {
-            Path socket = directory.resolve("raw-" + answered.length() + ".sock");
-            try (var raw =
-                    java.nio.channels.ServerSocketChannel.open(
-                            java.net.StandardProtocolFamily.UNIX)) {
-                raw.bind(java.net.UnixDomainSocketAddress.of(socket));
-                Thread answering =
-                        Thread.ofPlatform().daemon().start(() -> answerOnce(raw, answered));
-                McpSession session = new McpSession(tools(), new SocketDaemon(socket), "0");
-
+        Map<String, StandInDaemon.Method> broken =
+                Map.of(
+                        "closed", (parameters, replies) -> replies.breakOff(),
+                        "garbage", (parameters, replies) -> replies.text("not json\0"),
+                        "no object", (parameters, replies) -> replies.text("[1]"));
+        for (Map.Entry<String, StandInDaemon.Method> each : broken.entrySet()) {
+            try (var daemon = standIn(Map.of("List", each.getValue()))) {
                 Map<?, ?> response =
-                        (Map<?, ?>) Json.parseDecimals(session.handle(call(5, "List", Map.of())));
-                answering.join(5_000);
+                        (Map<?, ?>)
+                                Json.parseDecimals(
+                                        session(daemon).handle(call(5, "List", Map.of())));
 
                 Map<?, ?> error = (Map<?, ?>) response.get("error");
-                assertThat(error)
-                        .as("an error, not a crash, for %d bytes", answered.length())
-                        .isNotNull();
+                assertThat(error).as("an error, not a crash: %s", each.getKey()).isNotNull();
                 assertThat(error.get("code"))
                         .as("JSON-RPC's internal error")
                         .isEqualTo(new java.math.BigDecimal(-32603));
                 assertThat((String) error.get("message"))
-                        .as("names the socket")
-                        .contains(socket.toString());
+                        .as("names the socket and that the call may have run")
+                        .contains(daemon.socket().toString())
+                        .contains("may have run");
             }
         }
     }
@@ -323,27 +316,16 @@ class CallsTest {
         return (Map<?, ?>) Json.parseDecimals(session.handle(message));
     }
 
-    private static void answerOnce(java.nio.channels.ServerSocketChannel raw, String answered) {
-        try (var client = raw.accept()) {
-            client.read(java.nio.ByteBuffer.allocate(65536));
-            client.write(
-                    java.nio.ByteBuffer.wrap(
-                            answered.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
-        } catch (java.io.IOException ex) {
-            // The test reads what the session made of it.
-        }
-    }
-
-    private StandInDaemon standIn(Map<String, VarlinkServer.Method> methods) throws Exception {
-        return new StandInDaemon(directory, StandInDaemon.tasks1(), methods);
+    private StandInDaemon standIn(Map<String, StandInDaemon.Method> methods) throws Exception {
+        return new StandInDaemon(directory, StandInDaemon.document(), methods);
     }
 
     private static McpSession session(StandInDaemon daemon) throws Exception {
-        return new McpSession(tools(), new SocketDaemon(daemon.socket()), "0");
+        return new McpSession(tools(), daemon.reached(), "0");
     }
 
     private static List<Tool> tools() throws Exception {
-        return Tool.of(VarlinkIdl.parse(StandInDaemon.tasks1()));
+        return StandInDaemon.tools();
     }
 
     private static String call(Object id, String tool, Map<String, Object> arguments) {

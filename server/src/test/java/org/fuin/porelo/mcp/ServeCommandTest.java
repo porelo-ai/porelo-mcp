@@ -40,7 +40,7 @@ class ServeCommandTest {
                         TOKEN.replace('0', ' ') + "\n",
                         TOKEN + "\u0001\n",
                         "a".repeat(1024) + "\n");
-        try (var daemon = new StandInDaemon(directory, StandInDaemon.tasks1(), Map.of())) {
+        try (var daemon = new StandInDaemon(directory, StandInDaemon.document(), Map.of())) {
             for (String token : refused) {
                 Path socket = mcpDirectory().resolve("t.sock");
                 Started started = start(socket, daemon.socket(), token);
@@ -58,7 +58,7 @@ class ServeCommandTest {
     // Harm: the token leaking into a log, an error or a command line, where other readers find it.
     @Test
     void theTokenAppearsInNoOutputAndNoCommandLine() throws Exception {
-        try (var daemon = new StandInDaemon(directory, StandInDaemon.tasks1(), Map.of())) {
+        try (var daemon = new StandInDaemon(directory, StandInDaemon.document(), Map.of())) {
             Path socket = mcpDirectory().resolve("t.sock");
             Started started = start(socket, daemon.socket(), TOKEN + "\n");
             started.awaitReady();
@@ -100,7 +100,7 @@ class ServeCommandTest {
     // enter.
     @Test
     void anExistingPathOrAnOpenDirectoryExitsTwoAndIsLeftAsItWas() throws Exception {
-        try (var daemon = new StandInDaemon(directory, StandInDaemon.tasks1(), Map.of())) {
+        try (var daemon = new StandInDaemon(directory, StandInDaemon.document(), Map.of())) {
             Path socket = mcpDirectory().resolve("t.sock");
             Files.writeString(socket, "somebody's file");
             Started onAFile = start(socket, daemon.socket(), TOKEN + "\n");
@@ -121,7 +121,7 @@ class ServeCommandTest {
     // a failure.
     @Test
     void itServesWithNoTcpSocketAndStopsCleanlyOnSigterm() throws Exception {
-        try (var daemon = new StandInDaemon(directory, StandInDaemon.tasks1(), Map.of())) {
+        try (var daemon = new StandInDaemon(directory, StandInDaemon.document(), Map.of())) {
             Path socket = mcpDirectory().resolve("t.sock");
             Started started = start(socket, daemon.socket(), TOKEN + "\n");
             started.awaitReady();
@@ -154,17 +154,17 @@ class ServeCommandTest {
     void anAnswerUnderWayWhenTheStopComesIsStillWrittenWhole() throws Exception {
         // Larger than a socket's buffer, so the server still writes while its client reads.
         String large = "x".repeat(1_000_000);
-        Map<String, org.fuin.porelo.wire.varlink.VarlinkServer.Method> methods =
+        Map<String, StandInDaemon.Method> methods =
                 Map.of(
                         "List",
-                        (caller, parameters, replies) ->
+                        (parameters, replies) ->
                                 replies.last(
                                         Map.of(
                                                 "tasks",
                                                 List.of(Map.of("name", large)),
                                                 "unrecognized",
                                                 List.of())));
-        try (var daemon = new StandInDaemon(directory, StandInDaemon.tasks1(), methods);
+        try (var daemon = new StandInDaemon(directory, StandInDaemon.document(), methods);
                 var client =
                         java.nio.channels.SocketChannel.open(
                                 java.net.StandardProtocolFamily.UNIX)) {
@@ -208,7 +208,7 @@ class ServeCommandTest {
     @Test
     @org.junit.jupiter.api.Timeout(30)
     void aStalledPeerIsClosedAfterTheDeadlineTimesTheServicesFactor() throws Exception {
-        try (var daemon = new StandInDaemon(directory, StandInDaemon.tasks1(), Map.of())) {
+        try (var daemon = new StandInDaemon(directory, StandInDaemon.document(), Map.of())) {
             Path socket = mcpDirectory().resolve("t.sock");
             Started started =
                     start(socket, daemon.socket(), TOKEN + "\n", "--limits", "services=0.1");
@@ -248,7 +248,7 @@ class ServeCommandTest {
     @Test
     void onASocketThatDoesNotSignForThePlannerNoPlannerToolIsListed() throws Exception {
         try (StandInPlanner planner = new StandInPlanner(directory);
-                var daemon = new StandInDaemon(directory, StandInDaemon.tasks1(), Map.of())) {
+                var daemon = new StandInDaemon(directory, StandInDaemon.document(), Map.of())) {
             planner.openApi = PlannerCommandTest.description();
             Path runtime = planner.runtime();
             Path socket = mcpDirectory().resolve("t.sock");
@@ -283,7 +283,7 @@ class ServeCommandTest {
     static void servesThePlannerSignedByTheTaskKey(
             Path directory, List<String> program, List<Process> processes) throws Exception {
         servesThePlannerSignedByTheTaskKey(
-                directory, program, processes, StandInDaemon.tasks1Signing(), true);
+                directory, program, processes, StandInDaemon.signing(), true);
     }
 
     // Harm: a project that lists the planner under signed but has no mcp section never reaching
@@ -295,7 +295,7 @@ class ServeCommandTest {
                 directory,
                 List.of(java, "-cp", System.getProperty("java.class.path"), Main.class.getName()),
                 processes,
-                StandInDaemon.tasks1SignForAlone(),
+                StandInDaemon.signForAlone(),
                 false);
     }
 

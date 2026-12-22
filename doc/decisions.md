@@ -6,6 +6,7 @@ What holds and why: one row per decision, and its full text below.
 |---|---|
 | MCP layer | [MCP is spoken by a small layer of its own, not by an SDK](#mcp-is-spoken-by-a-small-layer-of-its-own-not-by-an-sdk) |
 | MCP version | [It speaks both eras: `initialize` up to `2025-11-25`, and `2026-07-28`](#it-speaks-both-eras-initialize-up-to-2025-11-25-and-2026-07-28) |
+| Daemon and planner | [The daemon and the planner are called by one plain call of porelo-contracts](#the-daemon-and-the-planner-are-called-by-one-plain-call-of-porelo-contracts) |
 
 ## MCP is spoken by a small layer of its own, not by an SDK
 
@@ -21,7 +22,7 @@ images with the pinned GraalVM and `-march=x86-64`:
 | Native build | 31 s | 114 s |
 | Start to the first `initialize` answer, HTTP | 5-6 ms | 35-52 ms |
 | Start to the first `initialize` answer, stdio | 4-5 ms | 37 ms |
-| Libraries pulled in | none beyond `porelo-wire` and `porelo-wire-varlink`, already needed for Varlink | 23 jars, 9.4 MB: Jackson 3, Reactor, a JSON Schema validator, YAML, Jetty, the servlet API |
+| Libraries pulled in | none beyond the Porelo libraries already needed to reach the daemon | 23 jars, 9.4 MB: Jackson 3, Reactor, a JSON Schema validator, YAML, Jetty, the servlet API |
 | Their licenses | `porelo-wire`: GPL-3.0-or-later in 0.5.0's pom | MIT (the SDK, SLF4J), Apache-2.0 (Jackson, Reactor, the validator, YAML, `itu`), MIT-0 (Reactive Streams), EPL-2.0 or Apache-2.0 (Jetty), EPL-2.0 or GPL-2.0 with the Classpath Exception (the servlet API) |
 | Reachability metadata | none | 26 KB, traced by the agent; one library's metadata uses an experimental option |
 | TCP sockets in the process while it serves | 0 | 0 |
@@ -34,7 +35,7 @@ images with the pinned GraalVM and `-march=x86-64`:
   namespace's `tcp` and `tcp6`. A process listening on loopback TCP was seen to fail it.
 - The MCP clients of Claude Code, Codex and agy each offer the versions from `2024-11-05` to `2026-07-28`, read from their
   executables. The gateway on the host forwards HTTP unchanged and adds no version of its own.
-- The SDK does no work here that `porelo-mcp` needs. The tools are generated from the daemon's interface; arguments go
+- The SDK does no work here that `porelo-mcp` needs. The tools are generated from the daemon's description; arguments go
   to the daemon unchecked; the session is one process per task. What it would bring - a schema validator, reactive
   sessions, a servlet container - is size, start time and attack surface without a use.
 - The cost is an HTTP reader of its own, on a socket any process of the person's own user may connect to, with or
@@ -63,8 +64,7 @@ images with the pinned GraalVM and `-march=x86-64`:
 - A number must travel exactly as it came: the JSON-RPC `id` back to the client, an `int` argument on to the daemon.
   `Json.parse` reads every number as a double and writes `2` back as `2.0`; `Json.parseDecimals`, from `porelo-wire`
   0.5.1 on, reads it as a `BigDecimal` and writes `2`. The layer reads with `parseDecimals`.
-- `porelo-wire-varlink`'s Varlink client reads the daemon's replies and refusals exactly too, so a number the daemon
-  wrote, 67108864 or one beyond 2^53, reaches the agent with the same digits.
+- The daemon's replies and refusals are read exactly too, so a number the daemon wrote, 67108864 or one beyond 2^53, reaches the agent with the same digits.
 
 What would change the answer: a fault found in the HTTP reader that a bound does not settle; a need for request bodies
 in chunked encoding, for many sessions at once, or for server-to-client streams beyond what one process per task needs.
@@ -91,15 +91,27 @@ each is answered is in [binding.md](binding.md#mcp-versions).
 What would change the answer: no client the agents use offering the first era any more, when it is dropped; or a later
 version of the second era, which is added beside `2026-07-28`.
 
+## The daemon and the planner are called by one plain call of porelo-contracts
+
+`porelo-mcp` reaches the daemon and the planner through the plain call of `porelo-contracts-http`, and takes neither a
+generated client nor a generated record.
+
+- Its tools are built from what the running daemon and planner describe, so a call added to a contract is a tool
+  without a new build of `porelo-mcp`; a generated client would know only the calls of its own build.
+- A task's signature covers the exact bytes of a planner request, so the call has to send method, target, headers and
+  body as given, which the plain call does.
+- Its tests read both contracts from porelo-contracts' jars, so no copy here can fall behind.
+
+What would change the answer: a tool that needs more than the description says.
+
 ## The planner's sockets and forms come from the planner's client
 
-`porelo-mcp` finds and checks the planner's sockets, speaks HTTP over them and builds the task request form only
-through `org.fuin.porelo:porelo-planner-client`, the planner's own jar; it holds no copy of them.
+`porelo-mcp` finds and checks the planner's sockets and builds the task request form only through
+`org.fuin.porelo:porelo-planner-client`, the planner's own jar; it holds no copy of them.
 
-- A second copy was held equal to the planner only by a pinned test vector, so a change of form on the planner's side
-  reached `porelo-mcp` as a red test at best. The planner now owns its sockets, their checks and its forms in Java
-  once, with the vectors in its own tests. The JDK's HTTP client reaches no Unix socket, so the jar's own small HTTP/1.1
-  client is the one both the window's side and `porelo-mcp` use.
+- The planner owns its sockets, their checks and its forms in Java once, with the test vectors in its own tests. A
+  second copy would be held equal only by a pinned vector, so a change of form would reach `porelo-mcp` as a red test
+  at best.
 - The jar depends on the JDK and JSpecify alone and uses no reflection, so the native executable needs no
   reachability metadata for it.
 - What stays here: the time limits, the choice of socket, the read of the run and the one resend after a `401`, the

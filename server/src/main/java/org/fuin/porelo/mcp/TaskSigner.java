@@ -4,9 +4,8 @@ import java.util.Base64;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import org.fuin.porelo.contracts.base.Json;
 import org.fuin.porelo.planner.client.PlannerSignature;
-import org.fuin.porelo.wire.Json;
-import org.fuin.porelo.wire.varlink.VarlinkException;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -19,10 +18,7 @@ import org.jspecify.annotations.Nullable;
  */
 final class TaskSigner implements PlannerClient.Signer {
 
-    /** The daemon's method that signs for a service the task's project lists. */
-    static final String METHOD = Commands.INTERFACE + ".SignFor";
-
-    /** The method's name in the interface's description. */
+    /** The daemon's call that signs for a service the task's project lists. */
     static final String NAME = "SignFor";
 
     /**
@@ -65,23 +61,23 @@ final class TaskSigner implements PlannerClient.Signer {
         try {
             reply =
                     daemon.call(
-                            METHOD,
+                            NAME,
                             Map.of(
                                     "service",
                                     SERVICE,
                                     "bytes",
                                     Base64.getEncoder().encodeToString(bytes)));
-        } catch (VarlinkException ex) {
-            final String refusal = ex.getErrorName();
+        } catch (CallFailed ex) {
+            final String refusal = ex.refusal();
             throw new Planner.Unavailable(
                     Planner.Reason.NOT_SIGNED,
                     refusal == null
                             ? "the daemon was not reached to sign: " + ex.getMessage()
                             : "the daemon refused to sign: "
                                     + refusal
-                                    + (ex.getParameters() == null || ex.getParameters().isEmpty()
+                                    + (ex.parameters() == null || ex.parameters().isEmpty()
                                             ? ""
-                                            : " " + Json.write(ex.getParameters())),
+                                            : " " + Json.write(ex.parameters())),
                     ex);
         }
         if (!(reply.get("signature") instanceof String armored)

@@ -1,5 +1,6 @@
 package org.fuin.porelo.mcp;
 
+import java.io.PrintStream;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -11,17 +12,29 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import org.fuin.porelo.wire.Json;
-import org.fuin.porelo.wire.JsonException;
+import org.fuin.porelo.contracts.base.Json;
+import org.fuin.porelo.contracts.base.JsonException;
 import org.jspecify.annotations.Nullable;
 
 /** Reads the planner's operations and their MCP schemas from its OpenAPI description. */
 final class OpenApiTools {
 
-    static final int MAX_LENGTH = VarlinkIdl.MAX_LENGTH;
-    static final int MAX_DEPTH = VarlinkIdl.MAX_DEPTH;
+    static final int MAX_LENGTH = 8 * 1024 * 1024;
+    static final int MAX_DEPTH = 64;
     private static final Set<String> METHODS =
             Set.of("get", "put", "post", "delete", "options", "head", "patch", "trace");
+
+    /** The daemon's call that says which daemon it is; only porelod's document has it. */
+    static final String INFO = "Info";
+
+    /** The operation that answers the document itself, no call of the contract's. */
+    private static final String DESCRIPTION = "getDescription";
+
+    /** What porelo-mcp calls itself; SignFor would sign any request for whoever may call it. */
+    private static final Set<String> OWN = Set.of(INFO, DESCRIPTION, TaskSigner.NAME);
+
+    private static final String EVENTS = "text/event-stream";
+
     private static final Set<String> SCHEMA_MAPS =
             Set.of("$defs", "properties", "patternProperties", "dependentSchemas");
     private static final Set<String> SCHEMA_ARRAYS =
@@ -40,11 +53,37 @@ final class OpenApiTools {
                     "unevaluatedItems",
                     "contentSchema");
 
+    /** Names the values an answer's text is known to take, where it is no closed enumeration. */
+    private static final String WORDS = "x-porelo-words";
+
+    /** Where a document's schemas stand. */
+    private static final String SCHEMAS_OF_DOCUMENT = "#/components/schemas/";
+
     private final Map<String, Object> document;
 
     private OpenApiTools(Map<String, Object> document) {
         this.document = document;
     }
+
+    /**
+     * The daemon's tools, the route of each of its calls, and its own words for each of its errors.
+     */
+    record DaemonDescription(
+            List<Tool> tools, Map<String, Route> routes, Map<String, String> errors) {
+        DaemonDescription {
+            tools = List.copyOf(tools);
+            routes = Map.copyOf(routes);
+            errors = Map.copyOf(errors);
+        }
+    }
+
+    /**
+     * Where a call of the daemon goes.
+     *
+     * @param path Its request path.
+     * @param streams Whether it can answer more than once.
+     */
+    record Route(String path, boolean streams) {}
 
     /** The tools and the REST operations to which their calls are forwarded. */
     record Description(List<Tool> tools, List<Operation> operations) {
@@ -134,8 +173,29 @@ final class OpenApiTools {
         }
     }
 
+    /**
+     * Reads the daemon's description. Every call is a POST whose body's members are the tool's
+     * arguments. An operation without a valid {@code x-mcp} is no tool and is named; porelo-mcp's
+     * own calls are never tools, whatever their marker says.
+     *
+     * @param openApiJson The document as the daemon serves it.
+     * @param err Where an operation that is no tool against its marker is named.
+     * @return The tools and what calling them needs.
+     * @throws IllegalArgumentException When it is no OpenAPI 3.1 document of the daemon's.
+     */
+    static DaemonDescription ofDaemon(String openApiJson, PrintStream err) {
+        final OpenApiTools reader = new OpenApiTools(parsed(openApiJson));
+        final DaemonDescription described = reader.readDaemon(err);
+        err.flush();
+        return described;
+    }
+
     /** Reads and bounds a description, refusing ambiguous operation names or visibility. */
     static Description of(String openApiJson) {
+        return new OpenApiTools(parsed(openApiJson)).read();
+    }
+
+    private static Map<String, Object> parsed(String openApiJson) {
         bound(openApiJson);
         final Object parsed;
         try {
@@ -149,7 +209,159 @@ final class OpenApiTools {
                 || !version.matches("3\\.1\\.[0-9]+")) {
             throw new IllegalArgumentException("OpenAPI version must be 3.1.x");
         }
-        return new OpenApiTools(document).read();
+        return document;
+    }
+
+    private DaemonDescription readDaemon(PrintStream err) {
+        final List<Tool> tools = new ArrayList<>();
+        final Map<String, Route> routes = new LinkedHashMap<>();
+        final Set<String> ids = new HashSet<>();
+        long size = 0;
+        for (final var path : object(document.get("paths"), "OpenAPI paths").entrySet()) {
+            if (path.getKey().startsWith("x-")) {
+                continue;
+            }
+            final Map<String, Object> item = dereference(path.getValue());
+            for (final var entry : item.entrySet()) {
+                if (!METHODS.contains(entry.getKey())) {
+                    continue;
+                }
+                final Map<String, Object> operation = object(entry.getValue(), "operation");
+                final String id = text(operation.get("operationId"), "operationId");
+                if (!ids.add(id)) {
+                    throw new IllegalArgumentException("Duplicate operationId: " + id);
+                }
+                final AgentMarker marker = AgentMarker.of(operation.get("x-mcp"));
+                final @Nullable String no = noTool(id, marker);
+                if (no != null) {
+                    err.println("porelo-mcp: " + id + " is no tool: " + no);
+                }
+                if (id.equals(DESCRIPTION)) {
+                    continue;
+                }
+                if (!entry.getKey().equals("post")
+                        || hasParameters(item)
+                        || hasParameters(operation)) {
+                    throw new IllegalArgumentException(
+                            "The daemon's " + id + " is no POST with a body alone");
+                }
+                validatePath(path.getKey(), List.of());
+                routes.put(id, new Route(path.getKey(), streams(operation)));
+                if (no != null || marker.kind() != AgentMarker.Kind.MEANT) {
+                    continue;
+                }
+                final Tool tool = daemonTool(id, operation);
+                size += Json.write(tool.listed()).length();
+                if (size > MAX_LENGTH) {
+                    throw new IllegalArgumentException(
+                            "OpenAPI tools exceed the maximum length " + MAX_LENGTH);
+                }
+                tools.add(tool);
+            }
+        }
+        if (!routes.containsKey(INFO)) {
+            throw new IllegalArgumentException("it describes no " + INFO + ", so no porelod's");
+        }
+        return new DaemonDescription(tools, routes, errors());
+    }
+
+    private static boolean hasParameters(Map<String, Object> of) {
+        final Object parameters = of.get("parameters");
+        return parameters != null && !List.of().equals(parameters);
+    }
+
+    /** Why an operation is no tool although nothing says so rightly, or {@code null}. */
+    private static @Nullable String noTool(String id, AgentMarker marker) {
+        return switch (marker.kind()) {
+            case MEANT ->
+                    OWN.contains(id)
+                            ? "it is marked for agents, yet it is porelo-mcp's own call"
+                            : null;
+            case NOT_MEANT -> null;
+            case MISSING, MALFORMED -> marker.why();
+        };
+    }
+
+    private boolean streams(Map<String, Object> operation) {
+        final @Nullable String first = success(operation);
+        return first != null
+                && dereference(object(operation.get("responses"), "responses").get(first))
+                                .get("content")
+                        instanceof Map<?, ?> content
+                && content.containsKey(EVENTS);
+    }
+
+    private Tool daemonTool(String id, Map<String, Object> operation) {
+        final Map<String, Object> body = new LinkedHashMap<>();
+        if (operation.containsKey("requestBody")) {
+            final @Nullable Object schema = jsonSchema(dereference(operation.get("requestBody")));
+            if (schema == null) {
+                throw new IllegalArgumentException("Unsupported requestBody content for " + id);
+            }
+            body.putAll(opened(schema));
+            if (!"object".equals(body.get("type"))) {
+                throw new IllegalArgumentException("The request body of " + id + " is no object");
+            }
+        }
+        body.put("type", "object");
+        body.putIfAbsent("properties", Map.of());
+        final List<String> words = new ArrayList<>();
+        for (final String field : List.of("summary", "description")) {
+            if (operation.get(field) instanceof String value && !value.isBlank()) {
+                words.add(value);
+            }
+        }
+        return new Tool(
+                id,
+                id,
+                String.join("\n\n", words),
+                new Schema(true).root(body),
+                output(operation, new Schema(true)));
+    }
+
+    /**
+     * A request's or answer's own type with its members at the root, as an agent reads them; its
+     * description names a type the agent never sees, and the operation's words say what the call
+     * is.
+     */
+    private Map<String, Object> opened(Object schema) {
+        final Map<String, Object> root = new LinkedHashMap<>(dereference(schema));
+        root.remove("description");
+        return root;
+    }
+
+    /**
+     * The daemon's words for each error: a schema whose {@code error} can hold one name alone is
+     * that error's.
+     */
+    private Map<String, String> errors() {
+        final Map<String, String> words = new LinkedHashMap<>();
+        if (!(document.get("components") instanceof Map<?, ?> components)
+                || !(components.get("schemas") instanceof Map<?, ?> schemas)) {
+            return words;
+        }
+        for (final Object each : schemas.values()) {
+            if (each instanceof Map<?, ?> schema
+                    && schema.get("properties") instanceof Map<?, ?> properties
+                    && properties.get("error") instanceof Map<?, ?> error
+                    && schema.get("description") instanceof String described) {
+                final @Nullable Object only =
+                        error.get("enum") instanceof List<?> names && names.size() == 1
+                                ? names.getFirst()
+                                : error.get("const");
+                if (only instanceof String name) {
+                    words.put(name, described);
+                }
+            }
+        }
+        return words;
+    }
+
+    private static @Nullable String success(Map<String, Object> operation) {
+        return object(operation.get("responses"), "responses").keySet().stream()
+                .filter(status -> status.matches("2[0-9]{2}"))
+                .min(String::compareTo)
+                .orElse(null);
     }
 
     private Description read() {
@@ -276,7 +488,11 @@ final class OpenApiTools {
             }
         }
         return new Tool(
-                id, id, String.join("\n\n", words), new Schema().root(input), output(operation));
+                id,
+                id,
+                String.join("\n\n", words),
+                new Schema(false).root(input),
+                output(operation, new Schema(false)));
     }
 
     /** The one tag of an offered operation, in the planner's own word; MCP has no group. */
@@ -326,17 +542,14 @@ final class OpenApiTools {
         }
     }
 
-    private Map<String, Object> output(Map<String, Object> operation) {
+    private Map<String, Object> output(Map<String, Object> operation, Schema written) {
         final Map<String, Object> responses = object(operation.get("responses"), "responses");
-        final @Nullable String first =
-                responses.keySet().stream()
-                        .filter(status -> status.matches("2[0-9]{2}"))
-                        .min(String::compareTo)
-                        .orElse(null);
+        final @Nullable String first = success(operation);
         if (first != null) {
-            final @Nullable Object schema = jsonSchema(dereference(responses.get(first)));
-            if (schema != null) {
-                final Map<String, Object> resolved = new Schema().root(schema);
+            final @Nullable Object listed = jsonSchema(dereference(responses.get(first)));
+            if (listed != null) {
+                final Object schema = written.daemon ? opened(listed) : listed;
+                final Map<String, Object> resolved = written.root(schema);
                 if (isObject(schema, new HashSet<>())) {
                     final Map<String, Object> result = new LinkedHashMap<>(resolved);
                     result.put("type", "object");
@@ -517,7 +730,8 @@ final class OpenApiTools {
         if (!path.startsWith("/")
                 || path.startsWith("//")
                 || path.contains("?")
-                || path.contains("#")) {
+                || path.contains("#")
+                || !path.chars().allMatch(ch -> ch > ' ' && ch < 0x7f)) {
             throw new IllegalArgumentException(
                     "OpenAPI path must be an absolute request path: " + path);
         }
@@ -587,9 +801,20 @@ final class OpenApiTools {
 
     /** Each root owns only the definitions reached from that schema. */
     private final class Schema {
+        private final boolean daemon;
         private final Map<String, String> names = new LinkedHashMap<>();
         private final List<String> pending = new ArrayList<>();
         private int nodes;
+
+        /**
+         * Copies for one root.
+         *
+         * @param daemon Whether the document is the daemon's: a definition then has its type's name
+         *     alone.
+         */
+        Schema(boolean daemon) {
+            this.daemon = daemon;
+        }
 
         Map<String, Object> root(Object value) {
             final Map<String, Object> root =
@@ -634,12 +859,22 @@ final class OpenApiTools {
             for (final var field : fields.entrySet()) {
                 final String key = field.getKey();
                 final Object item = field.getValue();
-                if (key.equals("$ref")) {
+                if (key.equals(WORDS)) {
+                    // Known, not all there may be: a client must take one it does not know.
+                    copied.put("examples", item);
+                } else if (key.startsWith("x-")) {
+                    // The contract's own marks stay out of what an agent reads.
+                    continue;
+                } else if (key.equals("$ref")) {
                     final String ref = text(item, "$ref");
                     if (!names.containsKey(ref)) {
                         schema(reference(ref));
                         // The decoded pointer names its component once, however it was escaped.
-                        final String name = fragment(ref).substring(1);
+                        final String pointer = fragment(ref).substring(1);
+                        final String name =
+                                daemon && ref.startsWith(SCHEMAS_OF_DOCUMENT)
+                                        ? pointer.substring(SCHEMAS_OF_DOCUMENT.length() - 2)
+                                        : pointer;
                         if (!new String(
                                         name.getBytes(StandardCharsets.UTF_8),
                                         StandardCharsets.UTF_8)

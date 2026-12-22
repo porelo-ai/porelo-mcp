@@ -5,18 +5,17 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import org.fuin.porelo.wire.varlink.VarlinkException;
 
 /**
- * The daemon's hand-kept set of methods never offered to a person's own client, by method name
- * without the interface. It stands beside the markers, so a wrong marker alone opens nothing.
+ * The daemon's hand-kept set of methods never offered to a person's own client, by name. It stands
+ * beside the markers, so a wrong marker alone opens nothing.
  *
  * @param never Porelo's methods that are never offered.
  */
 public record McpMethods(Set<String> never) {
 
     /** The method the daemon names the set with. */
-    static final String METHOD = "org.fuin.porelo.Tasks1.McpMethods";
+    static final String METHOD = "McpMethods";
 
     /** Copies the set, so it cannot change. */
     public McpMethods {
@@ -28,7 +27,7 @@ public record McpMethods(Set<String> never) {
      *
      * @param daemon The person's own daemon.
      * @return The set.
-     * @throws VarlinkException With an error name when the daemon refused, among them its {@code
+     * @throws CallFailed With an error name when the daemon refused, among them its {@code
      *     MethodNotFound} when it has no {@code McpMethods}; without one when it was not reached.
      * @throws IllegalArgumentException When the set is missing or holds something but names.
      */
@@ -54,7 +53,7 @@ public record McpMethods(Set<String> never) {
      *
      * @param tools The tools meant for agents.
      * @param err Where a contradiction is named.
-     * @return The offered ones, in the interface's order.
+     * @return The offered ones, in the description's order.
      */
     public List<Tool> offered(List<Tool> tools, PrintStream err) {
         final List<Tool> offered = new ArrayList<>();

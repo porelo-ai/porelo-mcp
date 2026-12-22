@@ -30,7 +30,7 @@ class NativeServeIT {
     // machine.
     @Test
     void serveAnswersTheOwnUserWithTheTokenAndStopsOnSigterm() throws Exception {
-        try (var daemon = new StandInDaemon(directory, StandInDaemon.tasks1(), Map.of())) {
+        try (var daemon = new StandInDaemon(directory, StandInDaemon.document(), Map.of())) {
             Path mcp = Files.createDirectory(directory.resolve("mcp"));
             Files.setPosixFilePermissions(mcp, PosixFilePermissions.fromString("rwx------"));
             Path socket = mcp.resolve("t.sock");
@@ -67,7 +67,7 @@ class NativeServeIT {
                 assertThat(McpHttpServerTest.status(answer))
                         .as("the tools, for the own user with the token")
                         .isEqualTo(200);
-                assertThat(answer).as("listed from the interface").contains("\"name\":\"List\"");
+                assertThat(answer).as("listed from the description").contains("\"name\":\"List\"");
                 assertThat(McpHttpServerTest.status(refused)).as("a wrong token").isEqualTo(401);
                 assertThat(process.waitFor(20, TimeUnit.SECONDS)).as("it exits").isTrue();
                 assertThat(process.exitValue()).as("stopped on SIGTERM").isEqualTo(0);
@@ -84,12 +84,12 @@ class NativeServeIT {
     @Test
     void stdioNamesItsVersionListsOnlyTheMethodsMarkedForAgentsAndEndsWithItsInput()
             throws Exception {
-        Map<String, org.fuin.porelo.wire.varlink.VarlinkServer.Method> methods =
+        Map<String, StandInDaemon.Method> methods =
                 Map.of(
                         "McpMethods",
-                        (caller, parameters, replies) ->
+                        (parameters, replies) ->
                                 replies.last(StdioCommandTest.never(java.util.List.of("Panic"))));
-        try (var daemon = new StandInDaemon(directory, StandInDaemon.tasks1(), methods)) {
+        try (var daemon = new StandInDaemon(directory, StandInDaemon.document(), methods)) {
             Process process =
                     new ProcessBuilder(
                                     executable(),
@@ -121,18 +121,20 @@ class NativeServeIT {
             assertThat(lines).as("one line of protocol per request").hasSize(2);
             @SuppressWarnings("unchecked")
             Map<String, Object> initialized =
-                    (Map<String, Object>) org.fuin.porelo.wire.Json.parseDecimals(lines.get(0));
+                    (Map<String, Object>)
+                            org.fuin.porelo.contracts.base.Json.parseDecimals(lines.get(0));
             @SuppressWarnings("unchecked")
             Map<String, Object> answer =
-                    (Map<String, Object>) org.fuin.porelo.wire.Json.parseDecimals(lines.get(1));
+                    (Map<String, Object>)
+                            org.fuin.porelo.contracts.base.Json.parseDecimals(lines.get(1));
             assertThat(
                             ((Map<?, ?>) ((Map<?, ?>) initialized.get("result")).get("serverInfo"))
                                     .get("version"))
                     .as("the version the build gave it")
                     .isEqualTo(System.getProperty("mcp.version"));
             assertThat(StdioCommandTest.toolNames(answer))
-                    .as("the methods the pin marks for agents")
-                    .containsExactlyElementsOf(StandInDaemon.meantIn(StandInDaemon.tasks1()));
+                    .as("the calls the document marks for agents")
+                    .containsExactlyElementsOf(StandInDaemon.meantIn(StandInDaemon.document()));
         }
     }
 
@@ -194,7 +196,7 @@ class NativeServeIT {
     // default poller can lose a wake-up in a native image.
     @Test
     void connectionsAreWaitedForByPollersOnOrdinaryThreads() throws Exception {
-        try (var daemon = new StandInDaemon(directory, StandInDaemon.tasks1(), Map.of())) {
+        try (var daemon = new StandInDaemon(directory, StandInDaemon.document(), Map.of())) {
             Path mcp = Files.createDirectory(directory.resolve("mcp"));
             Files.setPosixFilePermissions(mcp, PosixFilePermissions.fromString("rwx------"));
             Path socket = mcp.resolve("t.sock");

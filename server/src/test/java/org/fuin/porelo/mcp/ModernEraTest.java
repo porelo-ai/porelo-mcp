@@ -6,7 +6,7 @@ import java.math.BigDecimal;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import org.fuin.porelo.wire.Json;
+import org.fuin.porelo.contracts.base.Json;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -25,7 +25,7 @@ class ModernEraTest {
     void start() throws java.io.IOException {
         session =
                 new McpSession(
-                        Tool.of(VarlinkIdl.parse(StandInDaemon.tasks1())),
+                        StandInDaemon.tools(),
                         (method, parameters) -> Map.of("tasks", List.of()),
                         "1.2.3");
     }
@@ -133,10 +133,9 @@ class ModernEraTest {
     void aRefusedCallAndAStreamedCallAreCompleteResultsToo() throws Exception {
         McpSession refusing =
                 new McpSession(
-                        Tool.of(VarlinkIdl.parse(StandInDaemon.tasks1())),
+                        StandInDaemon.tools(),
                         (method, parameters) -> {
-                            throw new org.fuin.porelo.wire.varlink.VarlinkException(
-                                    "org.fuin.porelo.Tasks1.NoSuchTask", Map.of());
+                            throw new CallFailed("NoSuchTask", Map.of());
                         },
                         "1.2.3");
         Map<String, Object> meta = new LinkedHashMap<>();
@@ -213,8 +212,7 @@ class ModernEraTest {
                         return Map.of();
                     }
                 };
-        McpSession watching =
-                new McpSession(Tool.of(VarlinkIdl.parse(StandInDaemon.tasks1())), waiting, "1.2.3");
+        McpSession watching = new McpSession(StandInDaemon.tools(), waiting, "1.2.3");
         Map<String, Object> meta = new LinkedHashMap<>();
         meta.put(McpSession.PROTOCOL_VERSION, MODERN);
         meta.put(McpSession.CLIENT_CAPABILITIES, Map.of());

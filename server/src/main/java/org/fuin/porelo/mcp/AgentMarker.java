@@ -1,27 +1,22 @@
 package org.fuin.porelo.mcp;
 
+import org.jspecify.annotations.Nullable;
+
 /**
- * Whether a method of the daemon's contract is meant for agents, as the last line of the comment
- * above it says: exactly {@code x-mcp: true}, or {@code x-mcp: false <reason>} with a reason of 1
- * to 200 characters. The word stands nowhere else in the comment.
+ * Whether an operation of the daemon's contract is meant for agents, as its {@code x-mcp} says:
+ * {@code true}, or {@code "false <reason>"} with a reason of 1 to 200 characters.
  *
- * @param kind What the comment says.
- * @param description The comment without its marker line.
+ * @param kind What it says.
  * @param why For a refused or missing marker, what is wrong; for {@code false}, its reason.
  */
-record AgentMarker(AgentMarker.Kind kind, String description, String why) {
-
-    /** The marker's word. */
-    static final String WORD = "x-mcp";
+record AgentMarker(AgentMarker.Kind kind, String why) {
 
     /** The longest reason a {@code false} marker carries. */
     static final int MOST_REASON = 200;
 
-    private static final String TRUE = WORD + ": true";
+    private static final String FALSE = "false ";
 
-    private static final String FALSE = WORD + ": false ";
-
-    /** What a method's comment says of agents. */
+    /** What a marker says of agents. */
     enum Kind {
         /** Meant for agents: a tool. */
         MEANT,
@@ -34,36 +29,28 @@ record AgentMarker(AgentMarker.Kind kind, String description, String why) {
     }
 
     /**
-     * Reads a method's comment.
+     * Reads an operation's {@code x-mcp}.
      *
-     * @param comment The comment, its lines stripped, as the description parser keeps it.
+     * @param value The extension's value, or {@code null} when the operation has none.
      * @return What it says.
      */
-    static AgentMarker of(String comment) {
-        final int cut = comment.lastIndexOf('\n');
-        final String last = comment.substring(cut + 1);
-        final String rest = cut < 0 ? "" : comment.substring(0, cut).strip();
-        if (!last.startsWith(WORD)) {
-            return comment.contains(WORD)
-                    ? new AgentMarker(Kind.MALFORMED, comment, "its marker is not its last line")
-                    : new AgentMarker(Kind.MISSING, comment, "it carries no marker");
+    static AgentMarker of(@Nullable Object value) {
+        if (value == null) {
+            return new AgentMarker(Kind.MISSING, "it carries no marker");
         }
-        if (rest.contains(WORD)) {
-            return new AgentMarker(Kind.MALFORMED, comment, "it carries a second marker");
+        if (Boolean.TRUE.equals(value)) {
+            return new AgentMarker(Kind.MEANT, "");
         }
-        if (last.equals(TRUE)) {
-            return new AgentMarker(Kind.MEANT, rest, "");
-        }
-        if (last.startsWith(FALSE)) {
-            final String reason = last.substring(FALSE.length());
+        if (value instanceof String text && text.startsWith(FALSE)) {
+            final String reason = text.substring(FALSE.length());
             if (!reason.isBlank()
                     && reason.equals(reason.strip())
                     && reason.length() <= MOST_REASON) {
-                return new AgentMarker(Kind.NOT_MEANT, rest, reason);
+                return new AgentMarker(Kind.NOT_MEANT, reason);
             }
             return new AgentMarker(
-                    Kind.MALFORMED, comment, "false carries no reason of 1 to 200 characters");
+                    Kind.MALFORMED, "false carries no reason of 1 to 200 characters");
         }
-        return new AgentMarker(Kind.MALFORMED, comment, "'" + last + "' is no marker");
+        return new AgentMarker(Kind.MALFORMED, "its x-mcp is no marker");
     }
 }

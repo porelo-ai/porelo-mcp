@@ -5,12 +5,9 @@ import java.io.InputStream;
 import java.io.PrintStream;
 import java.nio.file.Path;
 import java.time.Duration;
-import java.util.ArrayList;
-import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import org.fuin.porelo.wire.LimitFactors;
-import org.fuin.porelo.wire.varlink.VarlinkException;
 import org.jspecify.annotations.Nullable;
 
 /** {@code porelo-mcp serve}: one task's MCP socket, as the daemon starts it. */
@@ -69,26 +66,21 @@ final class ServeCommand {
         }
         final Toolbox toolbox;
         try {
-            final String description = daemon.describe(Commands.INTERFACE);
-            final List<Tool> tools = withoutSigning(Commands.toolsOf(description, err), err);
+            final OpenApiTools.DaemonDescription description = daemon.describe(err);
+            // SignFor is described only while the task's signed project file names a signed
+            // service.
             toolbox =
-                    looksForPlanner(description)
+                    description.routes().containsKey(TaskSigner.NAME)
                             ? taskTools(
-                                    tools,
-                                    description,
-                                    daemon,
-                                    task,
-                                    arguments.limits(),
-                                    err,
-                                    environment)
-                            : Toolbox.of(tools, daemon, true);
-        } catch (VarlinkException | IllegalArgumentException ex) {
+                                    description, daemon, task, arguments.limits(), err, environment)
+                            : Toolbox.of(description.tools(), daemon, true);
+        } catch (CallFailed | IllegalArgumentException ex) {
             err.println(
                     "porelo-mcp: "
                             + task
                             + ": the daemon at "
                             + daemon.socket()
-                            + " gave no interface: "
+                            + " gave no description: "
                             + ex.getMessage());
             return Main.NO_DAEMON;
         }
@@ -152,40 +144,9 @@ final class ServeCommand {
         return stopped.get() ? Main.STOPPED : Main.FAILED;
     }
 
-    /**
-     * Whether the task's daemon socket may sign planner requests for the task: it describes {@code
-     * SignFor} only while the task's signed project file names a signed service, and refuses a
-     * service it does not name, which the status tool then shows.
-     */
-    private static boolean looksForPlanner(String description) {
-        return VarlinkIdl.parse(description).methods().stream()
-                .anyMatch(method -> method.name().equals(TaskSigner.NAME));
-    }
-
-    /**
-     * The tools but {@code SignFor}, which signs any request form of a listed service it is given
-     * and is this program's own call: a marker that offers it is named and refused here too.
-     */
-    static List<Tool> withoutSigning(List<Tool> tools, PrintStream err) {
-        final List<Tool> kept = new ArrayList<>();
-        for (final Tool tool : tools) {
-            if (tool.name().equals(TaskSigner.NAME)) {
-                err.println(
-                        "porelo-mcp: "
-                                + tool.name()
-                                + " is marked for agents, yet it is porelo-mcp's own call: no tool");
-            } else {
-                kept.add(tool);
-            }
-        }
-        err.flush();
-        return List.copyOf(kept);
-    }
-
     /** The daemon's tools and the planner's, each planner request signed by the task's key. */
     private static Toolbox taskTools(
-            List<Tool> tools,
-            String description,
+            OpenApiTools.DaemonDescription description,
             SocketDaemon daemon,
             String task,
             LimitFactors limits,
@@ -193,11 +154,11 @@ final class ServeCommand {
             Map<String, String> environment) {
         final TaskSigner signer = new TaskSigner(daemon, task);
         return new TaskTools(
-                tools,
+                description.tools(),
                 daemon,
                 PlannerClient.of(environment, limits, signer),
                 signer,
                 err,
-                TaskTools.errors(description));
+                description.errors());
     }
 }

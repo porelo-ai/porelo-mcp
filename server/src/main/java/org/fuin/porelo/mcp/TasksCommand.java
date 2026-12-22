@@ -6,7 +6,6 @@ import java.io.PrintStream;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
-import org.fuin.porelo.wire.varlink.VarlinkException;
 
 /** {@code porelo-mcp tasks}: the daemon's tools for a person's own MCP client over stdio. */
 final class TasksCommand {
@@ -34,20 +33,20 @@ final class TasksCommand {
         final SocketDaemon daemon = new SocketDaemon(socket);
         final List<Tool> tools;
         try {
-            tools = Commands.toolsOf(daemon.describe(Commands.INTERFACE), err);
-        } catch (VarlinkException | IllegalArgumentException ex) {
+            tools = daemon.describe(err).tools();
+        } catch (CallFailed | IllegalArgumentException ex) {
             err.println(
                     "porelo-mcp: the daemon at "
                             + socket
-                            + " gave no interface: "
+                            + " gave no description: "
                             + ex.getMessage());
             return Main.NO_DAEMON;
         }
         List<Tool> offered;
         try {
             offered = McpMethods.of(daemon::ask).offered(tools, err);
-        } catch (VarlinkException ex) {
-            if (ex.getErrorName() == null) {
+        } catch (CallFailed ex) {
+            if (ex.refusal() == null) {
                 err.println(
                         "porelo-mcp: the daemon at "
                                 + socket
@@ -55,9 +54,7 @@ final class TasksCommand {
                                 + ex.getMessage());
                 return Main.NO_DAEMON;
             }
-            err.println(
-                    "porelo-mcp: no tools offered: the daemon answered McpMethods with "
-                            + ex.getMessage());
+            err.println("porelo-mcp: no tools offered: McpMethods was refused: " + ex.getMessage());
             offered = List.of();
         } catch (IllegalArgumentException ex) {
             err.println("porelo-mcp: no tools offered: " + ex.getMessage());

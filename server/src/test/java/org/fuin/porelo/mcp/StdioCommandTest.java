@@ -11,8 +11,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
-import org.fuin.porelo.wire.Json;
-import org.fuin.porelo.wire.varlink.VarlinkServer;
+import org.fuin.porelo.contracts.base.Json;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -27,7 +26,7 @@ class StdioCommandTest {
     // Harm: a destructive method reaching an agent because its marker says true by fault.
     @Test
     void aMethodInNeverIsNoToolAndNeverReachesTheDaemonWhateverItsMarkerSays() throws Exception {
-        String description = StandInDaemon.tasks1Meant("Stop", "Panic");
+        String description = StandInDaemon.meant("Stop", "Panic");
         try (var daemon = standIn(description, never(List.of("Panic")), Map.of())) {
             Ran ran =
                     run(
@@ -62,14 +61,11 @@ class StdioCommandTest {
     @Test
     void anMcpClientOverPipesListsAndCallsAndSeesNothingButJsonRpcOnStandardOutput()
             throws Exception {
-        VarlinkServer.Method list =
-                (caller, parameters, replies) ->
+        StandInDaemon.Method list =
+                (parameters, replies) ->
                         replies.last(Map.of("tasks", List.of(), "unrecognized", List.of()));
         try (var daemon =
-                standIn(
-                        StandInDaemon.tasks1Meant("Stop"),
-                        never(List.of()),
-                        Map.of("List", list))) {
+                standIn(StandInDaemon.meant("Stop"), never(List.of()), Map.of("List", list))) {
             Ran ran =
                     run(
                             daemon,
@@ -119,8 +115,8 @@ class StdioCommandTest {
     // own MCP client.
     @Test
     void aClientOfTwoThousandTwentySixDiscoversAndCallsWithoutAHandshake() throws Exception {
-        VarlinkServer.Method list =
-                (caller, parameters, replies) ->
+        StandInDaemon.Method list =
+                (parameters, replies) ->
                         replies.last(Map.of("tasks", List.of(), "unrecognized", List.of()));
         Map<String, Object> meta =
                 Map.of(
@@ -128,7 +124,8 @@ class StdioCommandTest {
                         "2026-07-28",
                         McpSession.CLIENT_CAPABILITIES,
                         Map.of());
-        try (var daemon = standIn(StandInDaemon.tasks1(), never(List.of()), Map.of("List", list))) {
+        try (var daemon =
+                standIn(StandInDaemon.document(), never(List.of()), Map.of("List", list))) {
             Ran ran =
                     run(
                             daemon,
@@ -156,17 +153,21 @@ class StdioCommandTest {
     @Test
     void exactlyTheMethodsMarkedForAgentsAreOfferedAndAnUnmarkedOneIsNamed() throws Exception {
         String description =
-                StandInDaemon.tasks1()
-                        .replaceFirst("\n# x-mcp: [^\n]*\nmethod Stop\\(", "\nmethod Stop(");
-        assertThat(description)
+                StandInDaemon.only(
+                        (id, operation) -> {
+                            if (id.equals("Stop")) {
+                                operation.remove("x-mcp");
+                            }
+                            return !id.equals("SignFor");
+                        });
+        assertThat(StandInDaemon.idsIn(description, each -> !each.containsKey("x-mcp")))
                 .as("Stop's marker taken out")
-                .contains("method Stop(")
-                .doesNotContain("x-mcp: true\nmethod Stop(");
+                .containsExactly("Stop");
         try (var daemon = standIn(description, never(List.of()), Map.of())) {
             Ran ran = run(daemon, request(1, "tools/list", Map.of()));
 
             assertThat(toolNames(ran.answers.get(0)))
-                    .as("the methods the pin marks true, in the interface's order")
+                    .as("the calls the document marks true, in its order")
                     .containsExactlyElementsOf(StandInDaemon.meantIn(description))
                     .doesNotContain("Panic", "Approve", "Stop");
             assertThat(ran.err)
@@ -182,7 +183,7 @@ class StdioCommandTest {
     // Harm: a daemon of another version offering every tool because it cannot name its sets.
     @Test
     void aDaemonWithoutMcpMethodsOffersNoToolsAndSaysWhy() throws Exception {
-        try (var daemon = new StandInDaemon(directory, StandInDaemon.tasks1(), Map.of())) {
+        try (var daemon = new StandInDaemon(directory, StandInDaemon.document(), Map.of())) {
             Ran ran = run(daemon, request(1, "tools/list", Map.of()));
 
             assertThat(toolNames(ran.answers.get(0))).as("no tools").isEmpty();
@@ -197,21 +198,20 @@ class StdioCommandTest {
     // parameters are dropped and only its name is shown.
     @Test
     void aRefusedMcpMethodsIsShownWithItsParameters() throws Exception {
-        VarlinkServer.Method refusing =
-                (caller, parameters, replies) -> {
-                    throw new org.fuin.porelo.wire.varlink.VarlinkException(
-                            "org.fuin.porelo.Tasks1.SomeRefusal", Map.of("detail", "marker why"));
+        StandInDaemon.Method refusing =
+                (parameters, replies) -> {
+                    throw new CallFailed("SomeRefusal", Map.of("detail", "marker why"));
                 };
         try (var daemon =
                 new StandInDaemon(
-                        directory, StandInDaemon.tasks1(), Map.of("McpMethods", refusing))) {
+                        directory, StandInDaemon.document(), Map.of("McpMethods", refusing))) {
             Ran ran = run(daemon, request(1, "tools/list", Map.of()));
 
             assertThat(toolNames(ran.answers.get(0))).as("no tools").isEmpty();
             assertThat(ran.err)
                     .as("the refusal's name and its parameter, as the daemon gave them")
                     .contains("no tools offered")
-                    .contains("org.fuin.porelo.Tasks1.SomeRefusal")
+                    .contains("SomeRefusal")
                     .contains("marker why");
         }
     }
@@ -220,20 +220,13 @@ class StdioCommandTest {
     // question at start but never answers it.
     @Test
     void aStartUpQuestionTheDaemonNeverAnswersEndsTheStartAfterItsBound() throws Exception {
-        VarlinkServer.Method silent =
-                (caller, parameters, replies) -> {
-                    while (replies.open()) {
-                        try {
-                            Thread.sleep(20);
-                        } catch (InterruptedException ex) {
-                            Thread.currentThread().interrupt();
-                            return;
-                        }
-                    }
+        StandInDaemon.Method silent =
+                (parameters, replies) -> {
+                    replies.awaitGone();
                 };
         try (var daemon =
                 new StandInDaemon(
-                        directory, StandInDaemon.tasks1(), Map.of("McpMethods", silent))) {
+                        directory, StandInDaemon.document(), Map.of("McpMethods", silent))) {
             String java = ProcessHandle.current().info().command().orElseThrow();
             Process process =
                     new ProcessBuilder(
@@ -270,7 +263,7 @@ class StdioCommandTest {
     // Harm: one overlong message holding memory without bound, or ending the session for good.
     @Test
     void aMessageOverItsBoundIsRefusedAndTheNextOneIsAnswered() throws Exception {
-        try (var daemon = standIn(StandInDaemon.tasks1(), never(List.of()), Map.of())) {
+        try (var daemon = standIn(StandInDaemon.document(), never(List.of()), Map.of())) {
             String tooLong =
                     "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"x\":\""
                             + "a".repeat(StdioLines.MAX_LINE)
@@ -292,11 +285,10 @@ class StdioCommandTest {
     // refused here before the daemon sees it.
     @Test
     void aHandInPartOfTwoMebibytesReachesTheDaemon() throws Exception {
-        VarlinkServer.Method handIn =
-                (caller, parameters, replies) -> replies.last(Map.of("received", 0));
+        StandInDaemon.Method handIn = (parameters, replies) -> replies.last(Map.of("received", 0));
         try (var daemon =
                 standIn(
-                        StandInDaemon.tasks1Meant("HandIn"),
+                        StandInDaemon.meant("HandIn"),
                         never(List.of()),
                         Map.of("HandIn", handIn))) {
             Ran ran =
@@ -316,7 +308,7 @@ class StdioCommandTest {
                     .containsKey("result");
             assertThat(daemon.calls.stream().map(Map.Entry::getKey))
                     .as("the daemon got the call")
-                    .containsExactly(McpMethods.METHOD, "org.fuin.porelo.Tasks1.HandIn");
+                    .containsExactly(McpMethods.METHOD, "HandIn");
         }
     }
 
@@ -327,9 +319,9 @@ class StdioCommandTest {
                 List.of(Map.of("reading", List.of("List")), Map.of("never", List.of("Panic", 42)));
         for (Map<String, Object> each : broken) {
             Path place = java.nio.file.Files.createTempDirectory(directory, "broken");
-            Map<String, VarlinkServer.Method> methods =
-                    Map.of("McpMethods", (caller, parameters, replies) -> replies.last(each));
-            try (var daemon = new StandInDaemon(place, StandInDaemon.tasks1(), methods)) {
+            Map<String, StandInDaemon.Method> methods =
+                    Map.of("McpMethods", (parameters, replies) -> replies.last(each));
+            try (var daemon = new StandInDaemon(place, StandInDaemon.document(), methods)) {
                 Ran ran = run(daemon, request(1, "tools/list", Map.of()));
 
                 assertThat(toolNames(ran.answers.get(0))).as("no tools for %s", each).isEmpty();
@@ -351,10 +343,10 @@ class StdioCommandTest {
     }
 
     private StandInDaemon standIn(
-            String description, Map<String, Object> sets, Map<String, VarlinkServer.Method> more)
+            String description, Map<String, Object> sets, Map<String, StandInDaemon.Method> more)
             throws IOException {
-        Map<String, VarlinkServer.Method> methods = new java.util.HashMap<>(more);
-        methods.put("McpMethods", (caller, parameters, replies) -> replies.last(sets));
+        Map<String, StandInDaemon.Method> methods = new java.util.HashMap<>(more);
+        methods.put("McpMethods", (parameters, replies) -> replies.last(sets));
         return new StandInDaemon(directory, description, methods);
     }
 

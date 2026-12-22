@@ -20,8 +20,7 @@ interface Toolbox {
      *
      * @param name The tool's name.
      * @return The tool, or {@code null} when there is none of that name.
-     * @throws org.fuin.porelo.wire.varlink.VarlinkException Without an error name when a backend
-     *     that may hold it cannot be reached.
+     * @throws CallFailed Without an error name when a backend that may hold it cannot be reached.
      */
     @Nullable Tool tool(String name);
 

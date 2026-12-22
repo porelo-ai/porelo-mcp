@@ -2,13 +2,6 @@ package org.fuin.porelo.mcp;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.io.InputStream;
-import java.io.OutputStream;
-import java.net.StandardProtocolFamily;
-import java.net.UnixDomainSocketAddress;
-import java.nio.channels.Channels;
-import java.nio.channels.ServerSocketChannel;
-import java.nio.channels.SocketChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -17,12 +10,14 @@ import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collections;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import org.fuin.porelo.contracts.http.HttpClient.Header;
+import org.fuin.porelo.contracts.http.standin.Answering;
+import org.fuin.porelo.contracts.http.standin.HttpStandIn;
+import org.fuin.porelo.contracts.http.standin.Received;
 import org.fuin.porelo.planner.client.PlannerSignature;
 import org.fuin.porelo.planner.client.PlannerSockets;
 
@@ -39,8 +34,6 @@ final class StandInPlanner implements AutoCloseable {
                     Pattern.quote(TaskKeys.LABEL)
                             + ";t=([0-9]+);n=([A-Za-z0-9_-]{22});s=([A-Za-z0-9_-]+)");
 
-    private static final int MOST_HEAD = 64 * 1024;
-
     /** An issue's text write that sets a topic label and a platform label. */
     static final String LABELLED =
             "{\"labels\":[\"tests\",\"windows\"],"
@@ -52,7 +45,7 @@ final class StandInPlanner implements AutoCloseable {
 
     private final Path directory;
 
-    private final List<ServerSocketChannel> listeners = new ArrayList<>();
+    private final List<HttpStandIn> servers = new ArrayList<>();
 
     /**
      * Every request that reached it: the socket ({@code planner} or {@code tasks}), method, target,
@@ -149,20 +142,7 @@ final class StandInPlanner implements AutoCloseable {
 
     @Override
     public void close() {
-        for (final ServerSocketChannel listener : listeners) {
-            try {
-                listener.close();
-            } catch (IOException ex) {
-                // Closing a test's listener; the socket's file goes below.
-            }
-        }
-        for (final String name : List.of(PlannerSockets.PLANNER, PlannerSockets.TASKS)) {
-            try {
-                Files.deleteIfExists(directory.resolve(name));
-            } catch (IOException ex) {
-                // The temporary directory goes with the test.
-            }
-        }
+        servers.forEach(HttpStandIn::close);
     }
 
     static Path owned(Path folder) throws IOException {
@@ -171,68 +151,46 @@ final class StandInPlanner implements AutoCloseable {
     }
 
     private void listen(String name, boolean tasks) throws IOException {
-        final Path path = directory.resolve(name);
-        final ServerSocketChannel listener = ServerSocketChannel.open(StandardProtocolFamily.UNIX);
-        listener.bind(UnixDomainSocketAddress.of(path));
-        Files.setPosixFilePermissions(path, PosixFilePermissions.fromString("rw-------"));
-        listeners.add(listener);
-        Thread.ofVirtual()
-                .start(
-                        () -> {
-                            while (listener.isOpen()) {
-                                final SocketChannel channel;
-                                try {
-                                    channel = listener.accept();
-                                } catch (IOException ex) {
-                                    return;
-                                }
-                                // A stalled answer holds its own thread, never the listener's.
-                                Thread.ofVirtual().start(() -> serve(channel, tasks));
-                            }
-                        });
+        final HttpStandIn server = HttpStandIn.at(directory.resolve(name));
+        Files.setPosixFilePermissions(
+                server.socket(), PosixFilePermissions.fromString("rw-------"));
+        servers.add(server.otherwise((request, answering) -> serve(request, answering, tasks)));
     }
 
-    private void serve(SocketChannel channel, boolean tasks) {
-        try (channel;
-                InputStream in = Channels.newInputStream(channel);
-                OutputStream out = Channels.newOutputStream(channel)) {
-            final Received request = read(in);
-            seen.add(
-                    (tasks ? "tasks " : "planner ")
-                            + request.method
-                            + " "
-                            + request.target
-                            + " "
-                            + request.headers
-                            + " "
-                            + new String(request.body, StandardCharsets.UTF_8));
-            bodies.add(
-                    Map.entry(
-                            (tasks ? "tasks " : "planner ") + request.method + " " + request.target,
-                            new String(request.body, StandardCharsets.UTF_8)));
-            if (request.target.equals("/run")) {
-                if (tasks && request.method.equals("GET")) {
-                    answer(out, 200, "application/octet-stream", run.clone());
-                } else {
-                    answer(out, 404, "application/json", new byte[0]);
-                }
-                return;
+    private void serve(Received request, Answering answering, boolean tasks) throws IOException {
+        final String line =
+                (tasks ? "tasks " : "planner ") + request.method() + " " + request.target();
+        final String sent = new String(request.body(), StandardCharsets.UTF_8);
+        seen.add(line + " " + request.headers() + " " + sent);
+        bodies.add(Map.entry(line, sent));
+        if (request.target().equals("/run")) {
+            if (tasks && request.method().equals("GET")) {
+                answer(answering, 200, "application/octet-stream", run.clone());
+            } else {
+                answer(answering, 404, "application/json", new byte[0]);
             }
+            return;
+        }
+        try {
             if (tasks && !verified(request)) {
-                answer(out, 401, "application/problem+json", new byte[0]);
+                answer(answering, 401, "application/problem+json", new byte[0]);
                 return;
             }
             if (stalls) {
-                out.write(
-                        "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n0123456789"
-                                .getBytes(StandardCharsets.US_ASCII));
-                out.flush();
-                Thread.sleep(60_000);
+                answering.raw(
+                        200,
+                        List.of(new Header("Content-Length", "100")),
+                        "0123456789".getBytes(StandardCharsets.US_ASCII));
+                answering.nothing();
                 return;
             }
             final String described = openApi;
-            if (described != null && request.target.equals("/openapi")) {
-                answer(out, 200, "application/json", described.getBytes(StandardCharsets.UTF_8));
+            if (described != null && request.target().equals("/openapi")) {
+                answer(
+                        answering,
+                        200,
+                        "application/json",
+                        described.getBytes(StandardCharsets.UTF_8));
                 return;
             }
             final java.util.concurrent.CountDownLatch held = release;
@@ -240,37 +198,36 @@ final class StandInPlanner implements AutoCloseable {
                 arrived.countDown();
                 held.await();
             }
-            final String answered = body;
-            answer(
-                    out,
-                    status,
-                    "application/json",
-                    answered == null ? request.body : answered.getBytes(StandardCharsets.UTF_8));
-        } catch (IOException ex) {
-            // The caller went away; its test sees what it got.
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
+            return;
         }
+        final String answered = body;
+        answer(
+                answering,
+                status,
+                "application/json",
+                answered == null ? request.body() : answered.getBytes(StandardCharsets.UTF_8));
     }
 
     /** Whether a task's call carries a signature {@code ssh-keygen} verifies over today's run. */
     private boolean verified(Received request) throws IOException, InterruptedException {
         final Path allowed = certifiers;
-        final String header =
-                request.headers.get(PlannerSignature.TASK_HEADER.toLowerCase(Locale.ROOT));
+        final String header = request.header(PlannerSignature.TASK_HEADER);
         final Matcher signed = header == null ? null : TASK_SIGNED.matcher(header);
         if (allowed == null || signed == null || !signed.matches()) {
             return false;
         }
-        final String type = request.headers.get("content-type");
+        final String type = request.header("Content-Type");
+        final String host = request.header("Host");
         final byte[] bytes =
                 PlannerSignature.taskRequestBytes(
                         new PlannerSignature.Request(
-                                request.method,
-                                request.target,
-                                request.headers.getOrDefault("host", ""),
+                                request.method(),
+                                request.target(),
+                                host == null ? "" : host,
                                 type == null ? "" : type,
-                                request.body,
+                                request.body(),
                                 Long.parseLong(signed.group(1)),
                                 Base64.getUrlDecoder().decode(signed.group(2))),
                         run);
@@ -287,61 +244,29 @@ final class StandInPlanner implements AutoCloseable {
         return true;
     }
 
-    private void answer(OutputStream out, int code, String type, byte[] bytes) throws IOException {
-        final StringBuilder head = new StringBuilder();
-        head.append("HTTP/1.1 ").append(code).append(" X\r\n");
-        head.append("Content-Type: ").append(type).append("\r\n");
+    private void answer(Answering answering, int code, String type, byte[] bytes)
+            throws IOException {
+        final List<Header> headers = new ArrayList<>(List.of(new Header("Content-Type", type)));
         final String retry = retryAfter;
         if (retry != null) {
-            head.append("Retry-After: ").append(retry).append("\r\n");
+            headers.add(new Header("Retry-After", retry));
         }
-        head.append("Connection: close\r\n");
         if (chunked) {
-            head.append("Transfer-Encoding: chunked\r\n\r\n");
-            out.write(head.toString().getBytes(StandardCharsets.US_ASCII));
-            for (int at = 0; at < bytes.length; at += 7) {
-                final int size = Math.min(7, bytes.length - at);
-                out.write((Integer.toHexString(size) + "\r\n").getBytes(StandardCharsets.US_ASCII));
-                out.write(bytes, at, size);
-                out.write("\r\n".getBytes(StandardCharsets.US_ASCII));
-            }
-            out.write("0\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
-        } else {
-            head.append("Content-Length: ").append(bytes.length).append("\r\n\r\n");
-            out.write(head.toString().getBytes(StandardCharsets.US_ASCII));
-            out.write(bytes);
+            headers.add(new Header("Transfer-Encoding", "chunked"));
         }
-        out.flush();
+        answering.raw(code, headers, chunked ? inChunks(bytes) : bytes);
     }
 
-    /** One request: its head up to the empty line, then the body its Content-Length names. */
-    private static Received read(InputStream in) throws IOException {
-        final ByteArrayOutputStream head = new ByteArrayOutputStream();
-        int matched = 0;
-        while (matched < 4) {
-            final int next = in.read();
-            if (next < 0 || head.size() > MOST_HEAD) {
-                throw new IOException("no whole request head");
-            }
-            head.write(next);
-            matched =
-                    (next == (matched % 2 == 0 ? '\r' : '\n')) ? matched + 1 : next == '\r' ? 1 : 0;
+    /** A body as chunks of seven bytes. */
+    private static byte[] inChunks(byte[] bytes) throws IOException {
+        final ByteArrayOutputStream out = new ByteArrayOutputStream();
+        for (int at = 0; at < bytes.length; at += 7) {
+            final int size = Math.min(7, bytes.length - at);
+            out.write((Integer.toHexString(size) + "\r\n").getBytes(StandardCharsets.US_ASCII));
+            out.write(bytes, at, size);
+            out.write("\r\n".getBytes(StandardCharsets.US_ASCII));
         }
-        final List<String> lines = List.of(head.toString(StandardCharsets.US_ASCII).split("\r\n"));
-        final String[] start = lines.get(0).split(" ");
-        final Map<String, String> headers = new LinkedHashMap<>();
-        for (final String line : lines.subList(1, lines.size())) {
-            final int colon = line.indexOf(':');
-            if (colon > 0) {
-                headers.put(
-                        line.substring(0, colon).trim().toLowerCase(Locale.ROOT),
-                        line.substring(colon + 1).trim());
-            }
-        }
-        final int length = Integer.parseInt(headers.getOrDefault("content-length", "0"));
-        return new Received(start[0], start[1], headers, in.readNBytes(length));
+        out.write("0\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+        return out.toByteArray();
     }
-
-    private record Received(
-            String method, String target, Map<String, String> headers, byte[] body) {}
 }

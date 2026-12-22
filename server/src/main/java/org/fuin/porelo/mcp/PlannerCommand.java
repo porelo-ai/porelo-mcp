@@ -6,7 +6,6 @@ import java.io.PrintStream;
 import java.util.List;
 import java.util.Map;
 import org.fuin.porelo.wire.LimitFactors;
-import org.fuin.porelo.wire.varlink.VarlinkException;
 
 /** {@code porelo-mcp planner}: the running planner's tools for a person's own MCP client. */
 final class PlannerCommand {
@@ -33,7 +32,7 @@ final class PlannerCommand {
         List<Tool> tools = List.of();
         Daemon daemon =
                 (method, parameters) -> {
-                    throw new VarlinkException("the planner offers no tools");
+                    throw new CallFailed("the planner offers no tools");
                 };
         try {
             final OpenApiTools.Description description = OpenApiTools.of(client.openApi());

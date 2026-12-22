@@ -69,7 +69,7 @@ class PackagesIT {
     // methods.
     @Test
     void theExecutableFromEachPackageReachesADaemonAndNamesItsVersionAndMethods() throws Exception {
-        String description = StandInDaemon.tasks1();
+        String description = StandInDaemon.document();
         try (var daemon = new StandInDaemon(directory, description, Map.of())) {
             for (Path executable : List.of(fromDeb(), fromRpm())) {
                 Process started =
@@ -215,7 +215,8 @@ class PackagesIT {
                 .extracting(c -> c.substring(0, c.lastIndexOf(':')))
                 .containsExactlyInAnyOrder(
                         "org.fuin.porelo:porelo-wire",
-                        "org.fuin.porelo:porelo-wire-varlink",
+                        "org.fuin.porelo:porelo-contracts-base",
+                        "org.fuin.porelo:porelo-contracts-http",
                         "org.fuin.porelo:porelo-planner-client",
                         "org.jspecify:jspecify");
         assertThat(notices)

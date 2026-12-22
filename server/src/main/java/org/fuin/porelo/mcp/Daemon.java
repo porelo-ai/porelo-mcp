@@ -10,11 +10,11 @@ public interface Daemon {
     /**
      * Calls a method once.
      *
-     * @param method The fully qualified method name.
+     * @param method The call's name, such as {@code List}.
      * @param parameters The parameters, passed on unchanged.
      * @return The reply's parameters.
-     * @throws org.fuin.porelo.wire.varlink.VarlinkException With an error name when the daemon
-     *     refused, without one when it could not be reached or the connection broke.
+     * @throws CallFailed With an error name when the daemon refused, without one when it could not
+     *     be reached or the connection broke.
      */
     Map<String, Object> call(String method, Map<String, Object> parameters);
 
@@ -23,12 +23,11 @@ public interface Daemon {
      * connection closes, so the daemon's own call sees its client gone. A daemon that cannot end a
      * call early ignores the cancel.
      *
-     * @param method The fully qualified method name.
+     * @param method The call's name, such as {@code List}.
      * @param parameters The parameters, passed on unchanged.
      * @param cancellation Ends the call when cancelled, the connection with it.
      * @return The reply's parameters.
-     * @throws org.fuin.porelo.wire.varlink.VarlinkException As {@link #call(String, Map)}, and when
-     *     a cancel ended the connection.
+     * @throws CallFailed As {@link #call(String, Map)}, and when a cancel ended the connection.
      */
     default Map<String, Object> call(
             String method, Map<String, Object> parameters, Cancellation cancellation) {
@@ -39,13 +38,12 @@ public interface Daemon {
      * Calls a method with {@code more}, handing each reply on as it comes, the last one too. A
      * method that answers once gives one reply. A daemon that cannot stream answers once.
      *
-     * @param method The fully qualified method name.
+     * @param method The call's name, such as {@code List}.
      * @param parameters The parameters, passed on unchanged.
      * @param each Receives each reply's parameters as it comes.
      * @param cancellation Ends the call when cancelled, the connection with it.
      * @return The last reply's parameters; after a cancel, whatever came last, if anything.
-     * @throws org.fuin.porelo.wire.varlink.VarlinkException As {@link #call}, and when a cancel
-     *     ended the connection.
+     * @throws CallFailed As {@link #call}, and when a cancel ended the connection.
      */
     default Map<String, Object> stream(
             String method,

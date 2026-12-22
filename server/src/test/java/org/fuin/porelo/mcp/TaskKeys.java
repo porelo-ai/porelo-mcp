@@ -8,8 +8,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
-import org.fuin.porelo.wire.varlink.VarlinkException;
-import org.fuin.porelo.wire.varlink.VarlinkServer;
 
 /**
  * A certifier and a task key it certified, made by the real {@code ssh-keygen}, which signs as the
@@ -84,7 +82,7 @@ final class TaskKeys {
     }
 
     /** {@code SignFor} as the daemon serves it for a project listing the planner alone. */
-    VarlinkServer.Method signFor() {
+    StandInDaemon.Method signFor() {
         return signFor(() -> principal);
     }
 
@@ -92,18 +90,17 @@ final class TaskKeys {
      * {@code SignFor} signing with this key for a project listing the planner alone, answering the
      * principal given at each call.
      */
-    VarlinkServer.Method signFor(java.util.function.Supplier<String> principal) {
-        return (caller, parameters, replies) -> {
+    StandInDaemon.Method signFor(java.util.function.Supplier<String> principal) {
+        return (parameters, replies) -> {
             if (!SERVICE.equals(parameters.get("service"))) {
-                throw new VarlinkException(
-                        "org.fuin.porelo.Tasks1.ServiceNotSigned",
+                throw new CallFailed(
+                        "ServiceNotSigned",
                         Map.of("service", String.valueOf(parameters.get("service"))));
             }
             final byte[] bytes =
                     java.util.Base64.getDecoder().decode((String) parameters.get("bytes"));
             if (!labelled(bytes)) {
-                throw new VarlinkException(
-                        "org.varlink.service.InvalidParameter", Map.of("parameter", "bytes"));
+                throw new CallFailed("InvalidParameter", Map.of("parameter", "bytes"));
             }
             try {
                 replies.last(Map.of("signature", sign(bytes), "principal", principal.get()));

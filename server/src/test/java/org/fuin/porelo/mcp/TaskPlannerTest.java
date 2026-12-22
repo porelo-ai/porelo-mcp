@@ -12,12 +12,10 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Supplier;
+import org.fuin.porelo.contracts.base.Json;
 import org.fuin.porelo.planner.client.PlannerSignature;
 import org.fuin.porelo.planner.client.PlannerSockets;
-import org.fuin.porelo.wire.Json;
 import org.fuin.porelo.wire.LimitFactors;
-import org.fuin.porelo.wire.varlink.VarlinkException;
-import org.fuin.porelo.wire.varlink.VarlinkServer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -33,10 +31,6 @@ import org.junit.jupiter.params.provider.ValueSource;
 class TaskPlannerTest {
 
     static final String PRINCIPAL = "task:walk357:coord";
-
-    /** The marker porelo's Tasks1 sets above {@code SignFor}. */
-    static final String SIGN_FOR_MARKER =
-            "# x-mcp: false porelo-mcp's own call to sign for a service, never an agent's tool";
 
     @TempDir Path directory;
 
@@ -250,10 +244,7 @@ class TaskPlannerTest {
                 .anyMatch(tool -> tool.get("name").equals("getStory"))
                 .anyMatch(tool -> tool.get("name").equals("Start"));
         java.util.Set<String> daemons =
-                Commands.toolsOf(
-                                StandInDaemon.tasks1Signing(),
-                                new PrintStream(new ByteArrayOutputStream()))
-                        .stream()
+                StandInDaemon.read(StandInDaemon.signing()).tools().stream()
                         .map(Tool::name)
                         .collect(java.util.stream.Collectors.toSet());
         List<Map<?, ?>> planned =
@@ -344,29 +335,24 @@ class TaskPlannerTest {
     @ParameterizedTest
     @ValueSource(
             strings = {
-                "SaveNotHere 404 NeverTaken",
-                "SaveNoLongerKept 410 NoLongerKept",
-                "SaveNotHere 404 SaveNotTold"
+                "save-never-taken 404 NeverTaken",
+                "save-no-longer-kept 410 NoLongerKept",
+                "save-not-told 404 SaveNotTold"
             })
     void aSaveAskedForByItsKeyAnswersWhatBecameOfItByName(String refusal) throws Exception {
         String[] parts = refusal.split(" ");
         String name = parts[2];
-        Map<String, Object> example = OpenApiToolsTest.fixture();
-        for (String at :
-                List.of(
-                        "components",
-                        "responses",
-                        parts[0],
-                        "content",
-                        "application/problem+json",
-                        "examples",
-                        name,
-                        "value")) {
-            example = OpenApiToolsTest.object(example.get(at));
-            assertThat(example).as("the description's example of %s at %s", name, at).isNotNull();
-        }
+        String answered = PlannerDaemonTest.answer(parts[0] + ".json");
+        Map<String, Object> example = OpenApiToolsTest.object(Json.parseDecimals(answered));
+        assertThat(OpenApiTools.of(PlannerCommandTest.description()).tools())
+                .as("getSave's own words tell the agent what the name means")
+                .anySatisfy(
+                        tool -> {
+                            assertThat(tool.name()).isEqualTo("getSave");
+                            assertThat(tool.description()).contains(name + " (" + parts[1] + ")");
+                        });
         planner.status = Integer.parseInt(parts[1]);
-        planner.body = Json.write(example);
+        planner.body = answered;
         McpSession session = session(Map.of("SignFor", keys.signFor()));
 
         Map<?, ?> answer = result(session.handle(call(1, "getSave", Map.of("save", "a.save_1-B"))));
@@ -391,9 +377,9 @@ class TaskPlannerTest {
     // Harm: a task without a certificate sending its call unsigned, or the refusal lost.
     @Test
     void aSigningRefusalIsAJsonRpcErrorNamingItAndNothingReachesThePlanner() throws Exception {
-        VarlinkServer.Method uncertified =
-                (caller, parameters, replies) -> {
-                    throw new VarlinkException("org.fuin.porelo.Tasks1.TaskUncertified", Map.of());
+        StandInDaemon.Method uncertified =
+                (parameters, replies) -> {
+                    throw new CallFailed("TaskUncertified", Map.of());
                 };
         McpSession session = session(Map.of("SignFor", uncertified));
 
@@ -414,11 +400,10 @@ class TaskPlannerTest {
     @Test
     void anUncertifiedTaskSeesOneStatusToolNamingTheRefusalItsParametersAndItsDescription()
             throws Exception {
-        VarlinkServer.Method uncertified =
-                (caller, parameters, replies) -> {
-                    throw new VarlinkException(
-                            "org.fuin.porelo.Tasks1.TaskUncertified",
-                            Map.of("reason", "marker vault locked"));
+        StandInDaemon.Method uncertified =
+                (parameters, replies) -> {
+                    throw new CallFailed(
+                            "TaskUncertified", Map.of("reason", "marker vault locked"));
                 };
         McpSession session = session(Map.of("SignFor", uncertified));
 
@@ -448,7 +433,7 @@ class TaskPlannerTest {
                 .as("the same, as data")
                 .containsEntry("offered", false)
                 .containsEntry("reason", "NOT_SIGNED")
-                .containsEntry("refusal", "org.fuin.porelo.Tasks1.TaskUncertified")
+                .containsEntry("refusal", "TaskUncertified")
                 .containsEntry("parameters", Map.of("reason", "marker vault locked"))
                 .containsKey("description");
         assertThat(Json.write(listed) + Json.write(answer))
@@ -473,11 +458,11 @@ class TaskPlannerTest {
     @Test
     void aTaskWhoseProjectListsAnotherServiceSeesTheStatusToolNamingServiceNotSigned()
             throws Exception {
-        VarlinkServer.Method ledgerOnly =
-                (caller, parameters, replies) -> {
+        StandInDaemon.Method ledgerOnly =
+                (parameters, replies) -> {
                     if (!"ledger".equals(parameters.get("service"))) {
-                        throw new VarlinkException(
-                                "org.fuin.porelo.Tasks1.ServiceNotSigned",
+                        throw new CallFailed(
+                                "ServiceNotSigned",
                                 Map.of("service", String.valueOf(parameters.get("service"))));
                     }
                     throw new IllegalStateException("signed for a service the task never asks");
@@ -496,10 +481,10 @@ class TaskPlannerTest {
                 .as("porelod's refusal for the planner, with its own words")
                 .containsEntry("offered", false)
                 .containsEntry("reason", "NOT_SIGNED")
-                .containsEntry("refusal", "org.fuin.porelo.Tasks1.ServiceNotSigned")
+                .containsEntry("refusal", "ServiceNotSigned")
                 .containsEntry("parameters", Map.of("service", "planner"));
         assertThat((String) content(answer).get("description"))
-                .as("the comment above the error in the socket's interface")
+                .as("the error's words in the socket's description")
                 .contains("not one the project file's signed list names");
         assertThat(planner.seen)
                 .as("nothing reaches the planner but the read of its run")
@@ -813,33 +798,16 @@ class TaskPlannerTest {
                 .anyMatch(tool -> tool.get("name").equals("Start"));
     }
 
-    // Harm: an agent given SignFor as a tool, and with it a task's signature over bytes of
-    // its own choosing, by one wrong marker of the daemon.
-    @Test
-    void signForIsNoToolEvenWhenTheDaemonMarksItForAgents() throws Exception {
-        String marked = StandInDaemon.tasks1Signing().replace(SIGN_FOR_MARKER, "# x-mcp: true");
-        PrintStream err = new PrintStream(errors, true, StandardCharsets.UTF_8);
-
-        List<Tool> described = Commands.toolsOf(marked, err);
-        List<Tool> offered = ServeCommand.withoutSigning(described, err);
-
-        assertThat(described).as("the fixture marks it").extracting(Tool::name).contains("SignFor");
-        assertThat(offered).as("no tool").extracting(Tool::name).doesNotContain("SignFor");
-        assertThat(errors.toString(StandardCharsets.UTF_8))
-                .as("named")
-                .contains("SignFor is marked for agents");
-    }
-
     private PlannerSockets sockets() {
         return PlannerClient.sockets(Map.of("XDG_RUNTIME_DIR", planner.runtime().toString()));
     }
 
-    private McpSession session(Map<String, VarlinkServer.Method> methods) throws Exception {
+    private McpSession session(Map<String, StandInDaemon.Method> methods) throws Exception {
         return session(methods, this::sockets, "porelo-walk357_coord");
     }
 
     private McpSession session(
-            Map<String, VarlinkServer.Method> methods,
+            Map<String, StandInDaemon.Method> methods,
             Supplier<PlannerSockets> address,
             String task)
             throws Exception {
@@ -847,20 +815,22 @@ class TaskPlannerTest {
     }
 
     private McpSession session(
-            Map<String, VarlinkServer.Method> methods,
+            Map<String, StandInDaemon.Method> methods,
             Supplier<PlannerSockets> address,
             String task,
             LimitFactors limits)
             throws Exception {
         Path at = Files.createTempDirectory(directory, "d");
-        StandInDaemon daemon = new StandInDaemon(at, StandInDaemon.tasks1Signing(), methods);
+        StandInDaemon daemon = new StandInDaemon(at, StandInDaemon.signing(), methods);
         closing.add(daemon);
         SocketDaemon socket = new SocketDaemon(daemon.socket());
+        OpenApiTools.DaemonDescription described =
+                socket.describe(new PrintStream(errors, true, StandardCharsets.UTF_8));
         TaskSigner signer = new TaskSigner(socket, task);
         PrintStream err = new PrintStream(errors, true, StandardCharsets.UTF_8);
         return new McpSession(
                 new TaskTools(
-                        Commands.toolsOf(StandInDaemon.tasks1Signing(), err),
+                        described.tools(),
                         socket,
                         new PlannerClient(
                                 address,
@@ -870,7 +840,7 @@ class TaskPlannerTest {
                                 signer),
                         signer,
                         err,
-                        TaskTools.errors(StandInDaemon.tasks1Signing())),
+                        described.errors()),
                 "test");
     }
 

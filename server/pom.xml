@@ -12,10 +12,11 @@
     <name>Porelo MCP Server</name>
     <description>Offers every method of the daemon's contract marked for agents as an MCP tool</description>
     <properties>
-        <!-- porelo-wire and porelo-wire-varlink, released together. 0.5.1 on: Json.parseDecimals, so a number passes
-             through exactly as it came. -->
+        <!-- JSON, and HTTP over a Unix socket to the daemon and the planner; the contracts themselves only in tests. -->
+        <porelo-contracts.version>0.1.0-SNAPSHOT</porelo-contracts.version>
+        <!-- The limits' factors. -->
         <porelo.version>0.5.1-SNAPSHOT</porelo.version>
-        <!-- The planner's sockets, HTTP over them and its task form, held by the planner alone. -->
+        <!-- The planner's sockets and its task form, held by the planner alone. -->
         <porelo-planner-client.version>0.1.0-SNAPSHOT</porelo-planner-client.version>
         <!-- The version without -SNAPSHOT, as the packages name it; check-package-version holds both packages to the
              project's version, so a value left behind here fails the build. -->
@@ -43,8 +44,13 @@
         </dependency>
         <dependency>
             <groupId>org.fuin.porelo</groupId>
-            <artifactId>porelo-wire-varlink</artifactId>
-            <version>${porelo.version}</version>
+            <artifactId>porelo-contracts-base</artifactId>
+            <version>${porelo-contracts.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>org.fuin.porelo</groupId>
+            <artifactId>porelo-contracts-http</artifactId>
+            <version>${porelo-contracts.version}</version>
         </dependency>
         <dependency>
             <groupId>org.fuin.porelo</groupId>
@@ -54,6 +60,24 @@
         <dependency>
             <groupId>org.jspecify</groupId>
             <artifactId>jspecify</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.fuin.porelo</groupId>
+            <artifactId>porelo-contracts-daemon</artifactId>
+            <version>${porelo-contracts.version}</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.fuin.porelo</groupId>
+            <artifactId>porelo-contracts-planner</artifactId>
+            <version>${porelo-contracts.version}</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.fuin.porelo</groupId>
+            <artifactId>porelo-contracts-http-stand-in</artifactId>
+            <version>${porelo-contracts.version}</version>
+            <scope>test</scope>
         </dependency>
         <dependency>
             <groupId>org.junit.jupiter</groupId>
@@ -316,7 +340,7 @@
                             <license>GPL-3.0-or-later</license>
                             <group>Development/Tools</group>
                             <summary>Porelo's daemon contract as MCP tools</summary>
-                            <description>Offers every method of the Porelo daemon's Tasks1 interface marked for agents as an MCP tool: over HTTP on a task's own Unix socket when the daemon starts it, and over stdio for a person's own MCP client, with the daemon's tools or the planner's.</description>
+                            <description>Offers every call of the Porelo daemon's contracts marked for agents as an MCP tool: over HTTP on a task's own Unix socket when the daemon starts it, and over stdio for a person's own MCP client, with the daemon's tools or the planner's.</description>
                             <requires>
                                 <require>libc.so.6(GLIBC_${mcp.glibc.floor})(64bit)</require>
                                 <require>libz.so.1(ZLIB_${mcp.zlib.floor})(64bit)</require>

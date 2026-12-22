@@ -11,23 +11,26 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.function.Supplier;
-import org.fuin.porelo.planner.client.PlannerClient.Call;
-import org.fuin.porelo.planner.client.PlannerClient.Header;
-import org.fuin.porelo.planner.client.PlannerClient.NoAnswer;
-import org.fuin.porelo.planner.client.PlannerClient.NotConnected;
+import org.fuin.porelo.contracts.base.Json;
+import org.fuin.porelo.contracts.http.CallFailedException;
+import org.fuin.porelo.contracts.http.HttpClient;
+import org.fuin.porelo.contracts.http.HttpClient.Header;
+import org.fuin.porelo.contracts.http.HttpClient.PlainAnswer;
+import org.fuin.porelo.contracts.http.HttpClient.PlainRequest;
+import org.fuin.porelo.contracts.http.Limits;
 import org.fuin.porelo.planner.client.PlannerSignature;
 import org.fuin.porelo.planner.client.PlannerSockets;
-import org.fuin.porelo.wire.Json;
 import org.fuin.porelo.wire.LimitFactors;
 import org.jspecify.annotations.Nullable;
 
 /**
- * The planner of this account on this machine, reached over its sockets through the planner's own
- * client, which holds the sockets' checks and HTTP over them. A person's call goes to {@code
- * planner.sock}, whose mode and folder are the access, unsigned; a task's call goes to {@code
- * tasks.sock} alone, signed by the task's key over the planner's run read for each call. The
- * sockets are found anew for every call, so a planner started anew is reached at the next one.
+ * The planner of this account on this machine, reached over its sockets, which the planner's own
+ * client finds and checks. A person's call goes to {@code planner.sock}, whose mode and folder are
+ * the access, unsigned; a task's call goes to {@code tasks.sock} alone, signed by the task's key
+ * over the planner's run read for each call. The sockets are found anew for every call, so a
+ * planner started anew is reached at the next one.
  */
 final class PlannerClient implements Planner {
 
@@ -42,6 +45,9 @@ final class PlannerClient implements Planner {
      * large board takes the planner minutes, and a write cut off has an unknown outcome.
      */
     static final Duration WRITE = Duration.ofMinutes(10);
+
+    /** The most bytes of one answer. */
+    static final int MOST_ANSWER = 16 * 1024 * 1024;
 
     /** The most of a refused description's body its words show. */
     private static final int SHOWN = 512;
@@ -63,30 +69,19 @@ final class PlannerClient implements Planner {
 
     private final SecureRandom random = new SecureRandom();
 
-    /** One socket of the planner, reached within a deadline per exchange. */
+    /** One socket of the planner. */
+    @FunctionalInterface
     interface Socket {
 
         /**
-         * One call and its answer.
+         * One request and its answer, on a connection of its own.
          *
-         * @param call The call.
-         * @param deadline How long it may take.
+         * @param request The request.
+         * @param limits How long and how much.
          * @return The planner's answer, whatever its status.
-         * @throws NotConnected When no byte was written.
-         * @throws NoAnswer When a byte was written but no answer can be read.
+         * @throws CallFailedException When no whole answer came.
          */
-        org.fuin.porelo.planner.client.PlannerClient.Answer call(Call call, Duration deadline)
-                throws NotConnected, NoAnswer;
-
-        /**
-         * The planner's run, {@code GET /run} on the tasks' socket.
-         *
-         * @param deadline How long it may take.
-         * @return Its {@value PlannerSignature#RUN_BYTES} bytes.
-         * @throws NotConnected When no byte was written.
-         * @throws NoAnswer When a byte was written but no answer can be read.
-         */
-        byte[] run(Duration deadline) throws NotConnected, NoAnswer;
+        PlainAnswer call(PlainRequest request, Limits limits) throws CallFailedException;
     }
 
     /** Reaches a socket by its path. */
@@ -101,23 +96,18 @@ final class PlannerClient implements Planner {
          */
         Socket at(Path path);
 
-        /** Through the planner's own client, one connection per exchange. */
+        /** One connection per request; the socket's owner is checked where it is found. */
         Connector CLIENT =
                 path ->
-                        new Socket() {
-                            @Override
-                            public org.fuin.porelo.planner.client.PlannerClient.Answer call(
-                                    Call call, Duration deadline) throws NotConnected, NoAnswer {
-                                return new org.fuin.porelo.planner.client.PlannerClient(
-                                                path, deadline)
-                                        .call(call);
-                            }
-
-                            @Override
-                            public byte[] run(Duration deadline) throws NotConnected, NoAnswer {
-                                return new org.fuin.porelo.planner.client.PlannerClient(
-                                                path, deadline)
-                                        .run();
+                        (request, limits) -> {
+                            try (HttpClient client =
+                                    HttpClient.of(
+                                            new HttpClient.Settings(
+                                                    path,
+                                                    Objects.requireNonNullElse(
+                                                            limits.whole(), READ),
+                                                    null))) {
+                                return client.plain(request, limits);
                             }
                         };
     }
@@ -231,8 +221,7 @@ final class PlannerClient implements Planner {
         target(request.target());
         final Signer signing = signer;
         if (signing == null) {
-            final org.fuin.porelo.planner.client.PlannerClient.Answer answer =
-                    send(connector.at(found().planner()), request, List.of());
+            final PlainAnswer answer = send(connector.at(found().planner()), request, List.of());
             if (answer.status() == 401) {
                 throw new Unavailable(
                         Reason.NOT_ACCEPTED, "the planner refused the person's request", null);
@@ -241,8 +230,7 @@ final class PlannerClient implements Planner {
         }
         final Socket tasks = connector.at(found().tasks());
         final byte[] run = run(tasks);
-        final org.fuin.porelo.planner.client.PlannerClient.Answer answer =
-                send(tasks, request, signed(signing, request, run));
+        final PlainAnswer answer = send(tasks, request, signed(signing, request, run));
         if (answer.status() != 401) {
             return answered(answer);
         }
@@ -253,8 +241,7 @@ final class PlannerClient implements Planner {
         if (Arrays.equals(run, again)) {
             throw refusedSigned();
         }
-        final org.fuin.porelo.planner.client.PlannerClient.Answer retried =
-                send(anew, request, signed(signing, request, again));
+        final PlainAnswer retried = send(anew, request, signed(signing, request, again));
         if (retried.status() == 401) {
             throw refusedSigned();
         }
@@ -285,7 +272,7 @@ final class PlannerClient implements Planner {
                         new PlannerSignature.Request(
                                 request.method(),
                                 request.target(),
-                                org.fuin.porelo.planner.client.PlannerClient.HOST,
+                                PlannerSignature.HOST,
                                 request.body() == null ? "" : JSON,
                                 body(request),
                                 clock.instant().getEpochSecond(),
@@ -299,40 +286,60 @@ final class PlannerClient implements Planner {
     /** The planner's run; nothing of the call has been sent when it fails. */
     private byte[] run(Socket tasks) {
         final Duration limit = limits.services(READ);
+        final PlainAnswer answer;
         try {
-            return tasks.run(limit);
-        } catch (NotConnected ex) {
-            throw notRunning(ex);
-        } catch (NoAnswer ex) {
-            throw new Unavailable(
-                    Reason.NO_ANSWER,
-                    "the planner gave no run it can read within "
-                            + limit.toSeconds()
-                            + " s ("
-                            + ex.reason()
-                            + "); the call itself was not sent",
-                    ex);
+            answer = tasks.call(new PlainRequest("GET", "/run", List.of(), null), bounded(limit));
+        } catch (CallFailedException ex) {
+            if (!ex.written()) {
+                throw notRunning(ex);
+            }
+            throw noRun(limit, ex.why().toString(), ex);
         }
+        if (answer.status() != 200 || answer.body().length != PlannerSignature.RUN_BYTES) {
+            throw noRun(
+                    limit,
+                    "status " + answer.status() + ", " + answer.body().length + " bytes",
+                    null);
+        }
+        return answer.body();
+    }
+
+    private static Unavailable noRun(Duration limit, String why, @Nullable Throwable cause) {
+        return new Unavailable(
+                Reason.NO_ANSWER,
+                "the planner gave no run it can read within "
+                        + limit.toSeconds()
+                        + " s ("
+                        + why
+                        + "); the call itself was not sent",
+                cause);
+    }
+
+    /** One deadline for the whole request, and the bound of its answer. */
+    private static Limits bounded(Duration limit) {
+        return new Limits(null, limit, null, MOST_ANSWER);
     }
 
     /** One request and the planner's answer, whatever its status. */
-    private org.fuin.porelo.planner.client.PlannerClient.Answer send(
-            Socket socket, Request request, List<Header> signature) {
+    private PlainAnswer send(Socket socket, Request request, List<Header> signature) {
         final List<Header> headers = new ArrayList<>(signature);
         headers.add(new Header("Accept", JSON));
+        if (request.body() != null) {
+            headers.add(new Header("Content-Type", JSON));
+        }
         final Duration limit = limits.services(request.method().equals("GET") ? READ : WRITE);
         try {
             return socket.call(
-                    new Call(
+                    new PlainRequest(
                             request.method(),
                             request.target(),
                             List.copyOf(headers),
-                            request.body() == null ? null : JSON,
-                            body(request)),
-                    limit);
-        } catch (NotConnected ex) {
-            throw notRunning(ex);
-        } catch (NoAnswer ex) {
+                            request.body() == null ? null : body(request)),
+                    bounded(limit));
+        } catch (CallFailedException ex) {
+            if (!ex.written()) {
+                throw notRunning(ex);
+            }
             throw new Unavailable(
                     Reason.NO_ANSWER,
                     "the planner got "
@@ -342,7 +349,7 @@ final class PlannerClient implements Planner {
                             + " but gave no answer it can read within "
                             + limit.toSeconds()
                             + " s ("
-                            + ex.reason()
+                            + ex.why()
                             + "); it may still carry it out: "
                             + wayBack(request),
                     ex);
@@ -367,15 +374,21 @@ final class PlannerClient implements Planner {
         return body == null ? new byte[0] : body.getBytes(StandardCharsets.UTF_8);
     }
 
-    private static Planner.Answer answered(
-            org.fuin.porelo.planner.client.PlannerClient.Answer answer) {
-        final List<String> types = answer.values("Content-Type");
-        final List<String> waits = answer.values("Retry-After");
+    private static Planner.Answer answered(PlainAnswer answer) {
+        final List<String> types = values(answer, "Content-Type");
+        final List<String> waits = values(answer, "Retry-After");
         return new Planner.Answer(
                 answer.status(),
                 types.isEmpty() ? "" : types.get(0),
                 new String(answer.body(), StandardCharsets.UTF_8),
                 retryAfter(waits.isEmpty() ? null : waits.get(0)));
+    }
+
+    private static List<String> values(PlainAnswer answer, String name) {
+        return answer.headers().stream()
+                .filter(header -> header.name().equalsIgnoreCase(name))
+                .map(Header::value)
+                .toList();
     }
 
     /**
@@ -413,10 +426,10 @@ final class PlannerClient implements Planner {
         }
     }
 
-    private static Unavailable notRunning(NotConnected ex) {
+    private static Unavailable notRunning(CallFailedException ex) {
         return new Unavailable(
                 Reason.NOT_RUNNING,
-                "no planner takes calls on its socket, so nothing was sent: " + ex.getMessage(),
+                "no planner takes calls on its socket, so nothing was sent: " + ex.why(),
                 ex);
     }
 
