@@ -63,6 +63,25 @@ class OpenApiToolsTest {
                                         .isEqualTo(tool.name()));
     }
 
+    // Harm: every planner tool gone for a note in the description, or an answer of an operation
+    // that is no tool, which nothing here needs to read.
+    @Test
+    void whatIsNoAnswerOfAToolLeavesTheDescriptionReadable() throws Exception {
+        Map<String, Object> fixture = fixture();
+        Map<String, Object> noTool = new java.util.LinkedHashMap<>(operation("person"));
+        noTool.put("x-mcp", "false for the person alone");
+        noTool.put(
+                "responses",
+                Map.of("200", Map.of("$ref", "#/components/responses/Nowhere"), "x-note", "text"));
+        object(fixture.get("paths")).put("/person", Map.of("get", noTool));
+        object(fixture.get("paths")).put("x-note", "text");
+
+        OpenApiTools.Description read = OpenApiTools.of(Json.write(fixture));
+
+        assertThat(read.tools()).as("the fixture's tools").hasSize(50);
+        assertThat(read.refusals()).as("and its refusals' names").contains("NoSuchStory");
+    }
+
     // Harm: new planner capabilities require an adapter release before they can be called.
     @Test
     void anOperationAddedToACopyOfTheFixtureBecomesATool() throws Exception {

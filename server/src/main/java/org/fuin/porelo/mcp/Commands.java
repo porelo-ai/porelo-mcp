@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
+import org.fuin.porelo.telemetry.Telemetry;
 import org.jspecify.annotations.Nullable;
 
 /** What the commands share: the daemon's tools, the options and paths, and the version. */
@@ -23,6 +24,11 @@ final class Commands {
         NoDaemonSocket(String message) {
             super(message);
         }
+    }
+
+    /** The lines of a program whose telemetry is open. */
+    static Lines lines(Telemetry telemetry) {
+        return Lines.of(telemetry.logger("porelo-mcp"));
     }
 
     /** The person's own daemon socket: as given, or by default under {@code XDG_RUNTIME_DIR}. */

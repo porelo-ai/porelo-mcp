@@ -6,6 +6,7 @@ import java.io.PrintStream;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import org.fuin.porelo.telemetry.Telemetry;
 
 /** {@code porelo-mcp tasks}: the daemon's tools for a person's own MCP client over stdio. */
 final class TasksCommand {
@@ -21,51 +22,66 @@ final class TasksCommand {
             List<String> args,
             InputStream in,
             PrintStream out,
-            PrintStream err,
-            Map<String, String> environment) {
+            Map<String, String> environment,
+            Telemetry telemetry) {
+        final Lines err = Commands.lines(telemetry);
         final Path socket;
         try {
             socket = Commands.personsSocket(args, environment);
         } catch (StartRefused ex) {
-            err.println("porelo-mcp: " + ex.getMessage());
+            err.say("porelo-mcp: " + ex.getMessage(), "porelo-mcp: the start was refused");
             return ex instanceof Commands.NoDaemonSocket ? Main.NO_DAEMON : Main.REFUSED;
         }
-        final SocketDaemon daemon = new SocketDaemon(socket);
-        final List<Tool> tools;
+        final Tracing tracing =
+                new Tracing(
+                        telemetry, Tracing.Mode.TASKS, null, environment.get(Tracing.STARTED_IN));
+        final SocketDaemon daemon = new SocketDaemon(socket, tracing);
+        final OpenApiTools.DaemonDescription description;
         try {
-            tools = daemon.describe(err).tools();
+            description = daemon.describe(err);
         } catch (CallFailed | IllegalArgumentException ex) {
-            err.println(
+            err.say(
                     "porelo-mcp: the daemon at "
                             + socket
                             + " gave no description: "
-                            + ex.getMessage());
+                            + ex.getMessage(),
+                    "porelo-mcp: the daemon gave no description");
             return Main.NO_DAEMON;
         }
         List<Tool> offered;
         try {
-            offered = McpMethods.of(daemon::ask).offered(tools, err);
+            offered = McpMethods.of(daemon::ask).offered(description.tools(), err);
         } catch (CallFailed ex) {
             if (ex.refusal() == null) {
-                err.println(
+                err.say(
                         "porelo-mcp: the daemon at "
                                 + socket
                                 + " was not reached: "
-                                + ex.getMessage());
+                                + ex.getMessage(),
+                        "porelo-mcp: the daemon was not reached");
                 return Main.NO_DAEMON;
             }
-            err.println("porelo-mcp: no tools offered: McpMethods was refused: " + ex.getMessage());
+            err.say(
+                    "porelo-mcp: no tools offered: McpMethods was refused: " + ex.getMessage(),
+                    "porelo-mcp: no tools offered: McpMethods was refused");
             offered = List.of();
         } catch (IllegalArgumentException ex) {
-            err.println("porelo-mcp: no tools offered: " + ex.getMessage());
+            err.say(
+                    "porelo-mcp: no tools offered: " + ex.getMessage(),
+                    "porelo-mcp: no tools offered: McpMethods answered no set");
             offered = List.of();
         }
-        err.flush();
-        final McpSession session = new McpSession(offered, daemon, Commands.version());
+        final McpSession session =
+                new McpSession(
+                        Toolbox.of(offered, daemon, true, description.errors().keySet()),
+                        Commands.version(),
+                        tracing);
         try {
             StdioLines.serve(session, in, out);
         } catch (IOException ex) {
-            err.println("porelo-mcp: standard input or output failed: " + ex.getMessage());
+            err.say(
+                    "porelo-mcp: standard input or output failed: " + ex.getMessage(),
+                    "porelo-mcp: standard input or output failed");
             return Main.FAILED;
         }
         return Main.STOPPED;

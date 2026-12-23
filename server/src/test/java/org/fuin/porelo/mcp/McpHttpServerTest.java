@@ -50,6 +50,8 @@ class McpHttpServerTest {
     private final java.io.PrintStream err =
             new java.io.PrintStream(errors, true, StandardCharsets.UTF_8);
 
+    private final Lines lines = Lines.printed(err);
+
     @BeforeEach
     void start() throws Exception {
         Files.setPosixFilePermissions(directory, PosixFilePermissions.fromString("rwx------"));
@@ -83,7 +85,7 @@ class McpHttpServerTest {
                         Duration.ofMillis(800),
                         PATIENCE,
                         "t-1",
-                        err);
+                        lines);
         serving =
                 Thread.ofPlatform()
                         .daemon()
@@ -783,7 +785,7 @@ class McpHttpServerTest {
                         },
                         "0");
         McpHttpServer started =
-                new McpHttpServer(at, token, session, peer, deadline, PATIENCE, "t-1", err);
+                new McpHttpServer(at, token, session, peer, deadline, PATIENCE, "t-1", lines);
         Thread thread =
                 Thread.ofPlatform()
                         .daemon()

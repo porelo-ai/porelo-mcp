@@ -5,6 +5,8 @@ import java.io.InputStream;
 import java.io.PrintStream;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import org.fuin.porelo.telemetry.Telemetry;
 import org.fuin.porelo.wire.LimitFactors;
 
 /** {@code porelo-mcp planner}: the running planner's tools for a person's own MCP client. */
@@ -22,14 +24,20 @@ final class PlannerCommand {
             Main.Arguments arguments,
             InputStream in,
             PrintStream out,
-            PrintStream err,
-            Map<String, String> environment) {
+            Map<String, String> environment,
+            Telemetry telemetry) {
+        final Lines err = Commands.lines(telemetry);
         if (!arguments.rest().isEmpty()) {
-            err.println("porelo-mcp: planner takes no argument but " + LimitFactors.OPTION);
+            final String said = "porelo-mcp: planner takes no argument but " + LimitFactors.OPTION;
+            err.say(said, said);
             return Main.REFUSED;
         }
-        final PlannerClient client = PlannerClient.of(environment, arguments.limits());
+        final Tracing tracing =
+                new Tracing(
+                        telemetry, Tracing.Mode.PLANNER, null, environment.get(Tracing.STARTED_IN));
+        final PlannerClient client = PlannerClient.of(environment, arguments.limits(), tracing);
         List<Tool> tools = List.of();
+        Set<String> refusals = Set.of();
         Daemon daemon =
                 (method, parameters) -> {
                     throw new CallFailed("the planner offers no tools");
@@ -37,21 +45,26 @@ final class PlannerCommand {
         try {
             final OpenApiTools.Description description = OpenApiTools.of(client.openApi());
             tools = description.tools();
+            refusals = description.refusals();
             daemon = new PlannerDaemon(client, description);
         } catch (Planner.Unavailable ex) {
-            err.println("porelo-mcp: no tools offered: " + ex.reason() + ": " + ex.getMessage());
+            final String said = "porelo-mcp: no tools offered: " + ex.reason();
+            err.say(said + ": " + ex.getMessage(), said);
         } catch (IllegalArgumentException ex) {
-            err.println(
-                    "porelo-mcp: no tools offered: the planner's description is refused: "
-                            + ex.getMessage());
+            final String said =
+                    "porelo-mcp: no tools offered: the planner's description is refused";
+            err.say(said + ": " + ex.getMessage(), said);
         }
-        err.flush();
         // The planner's "result" is its own, never a run's.
-        final McpSession session = new McpSession(tools, daemon, Commands.version(), false);
+        final McpSession session =
+                new McpSession(
+                        Toolbox.of(tools, daemon, false, refusals), Commands.version(), tracing);
         try {
             StdioLines.serve(session, in, out);
         } catch (IOException ex) {
-            err.println("porelo-mcp: standard input or output failed: " + ex.getMessage());
+            err.say(
+                    "porelo-mcp: standard input or output failed: " + ex.getMessage(),
+                    "porelo-mcp: standard input or output failed");
             return Main.FAILED;
         }
         return Main.STOPPED;

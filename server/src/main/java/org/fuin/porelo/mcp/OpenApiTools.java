@@ -1,6 +1,5 @@
 package org.fuin.porelo.mcp;
 
-import java.io.PrintStream;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -12,6 +11,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.regex.Pattern;
 import org.fuin.porelo.contracts.base.Json;
 import org.fuin.porelo.contracts.base.JsonException;
 import org.jspecify.annotations.Nullable;
@@ -60,6 +60,9 @@ final class OpenApiTools {
     /** Where a document's schemas stand. */
     private static final String SCHEMAS_OF_DOCUMENT = "#/components/schemas/";
 
+    /** A refusal's name: two words or more, each with a capital. */
+    private static final Pattern NAME = Pattern.compile("\\b(?:[A-Z][a-z]+){2,}\\b");
+
     private final Map<String, Object> document;
 
     private OpenApiTools(Map<String, Object> document) {
@@ -86,9 +89,13 @@ final class OpenApiTools {
      */
     record Route(String path, boolean streams) {}
 
-    /** The tools and the REST operations to which their calls are forwarded. */
-    record Description(List<Tool> tools, List<Operation> operations) {
+    /**
+     * The tools, the REST operations to which their calls are forwarded, and the names the
+     * description gives in the words of its answers.
+     */
+    record Description(List<Tool> tools, List<Operation> operations, Set<String> refusals) {
         Description {
+            refusals = Set.copyOf(refusals);
             tools = List.copyOf(tools);
             operations = List.copyOf(operations);
         }
@@ -151,7 +158,7 @@ final class OpenApiTools {
                                 required,
                                 operation.access()));
             }
-            return new Description(kept, routed);
+            return new Description(kept, routed, refusals);
         }
     }
 
@@ -187,11 +194,9 @@ final class OpenApiTools {
      * @return The tools and what calling them needs.
      * @throws IllegalArgumentException When it is no OpenAPI 3.1 document of the daemon's.
      */
-    static DaemonDescription ofDaemon(String openApiJson, PrintStream err) {
+    static DaemonDescription ofDaemon(String openApiJson, Lines err) {
         final OpenApiTools reader = new OpenApiTools(parsed(openApiJson));
-        final DaemonDescription described = reader.readDaemon(err);
-        err.flush();
-        return described;
+        return reader.readDaemon(err);
     }
 
     /** Reads and bounds a description, refusing ambiguous operation names or visibility. */
@@ -216,7 +221,7 @@ final class OpenApiTools {
         return document;
     }
 
-    private DaemonDescription readDaemon(PrintStream err) {
+    private DaemonDescription readDaemon(Lines err) {
         final List<Tool> tools = new ArrayList<>();
         final Map<String, Route> routes = new LinkedHashMap<>();
         final Set<String> ids = new HashSet<>();
@@ -238,7 +243,9 @@ final class OpenApiTools {
                 final AgentMarker marker = AgentMarker.of(operation.get("x-mcp"));
                 final @Nullable String no = noTool(id, marker);
                 if (no != null) {
-                    err.println("porelo-mcp: " + id + " is no tool: " + no);
+                    err.say(
+                            "porelo-mcp: " + id + " is no tool: " + no,
+                            "porelo-mcp: a call of the daemon is no tool");
                 }
                 if (id.equals(DESCRIPTION)) {
                     continue;
@@ -368,6 +375,34 @@ final class OpenApiTools {
                 .orElse(null);
     }
 
+    /**
+     * The names in the words of every answer: a planner's description names its refusals there
+     * alone. A word that is no refusal does no harm, since it is still the description's own.
+     */
+    private Set<String> refusals() {
+        final Set<String> names = new HashSet<>();
+        for (final Object item : object(document.get("paths"), "OpenAPI paths").values()) {
+            for (final Object operation : members(item).values()) {
+                for (final Object answer : members(members(operation).get("responses")).values()) {
+                    if (members(answer).get("description") instanceof String words) {
+                        NAME.matcher(words).results().forEach(each -> names.add(each.group()));
+                    }
+                }
+            }
+        }
+        return names;
+    }
+
+    /** What an object holds, a reference followed; nothing of what is none or leads nowhere. */
+    private Map<String, Object> members(@Nullable Object value) {
+        try {
+            return dereference(value);
+        } catch (IllegalArgumentException ex) {
+            // Only names are looked for; what a tool needs is read, and refused, elsewhere.
+            return Map.of();
+        }
+    }
+
     private Description read() {
         final List<Tool> tools = new ArrayList<>();
         final List<Operation> operations = new ArrayList<>();
@@ -410,7 +445,7 @@ final class OpenApiTools {
                 tools.add(tool);
             }
         }
-        return new Description(tools, operations);
+        return new Description(tools, operations, refusals());
     }
 
     private Tool tool(

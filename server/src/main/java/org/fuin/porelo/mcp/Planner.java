@@ -34,8 +34,22 @@ public interface Planner {
      * @param target The raw request target as sent and signed: the path with every parameter filled
      *     in and percent-encoded, then {@code ?} and the raw query when there is one.
      * @param body The JSON body, or {@code null} for none.
+     * @param template The path as the description has it, its parameters not filled in; {@code
+     *     null} for a request of porelo-mcp's own.
      */
-    record Request(String method, String target, @Nullable String body) {}
+    record Request(String method, String target, @Nullable String body, @Nullable String template) {
+
+        /**
+         * A request of porelo-mcp's own.
+         *
+         * @param method The HTTP method, upper case.
+         * @param target The raw request target.
+         * @param body The JSON body, or {@code null} for none.
+         */
+        Request(String method, String target, @Nullable String body) {
+            this(method, target, body, null);
+        }
+    }
 
     /**
      * The planner's answer to a request.

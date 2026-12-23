@@ -211,13 +211,19 @@ class PackagesIT {
                 .as("the DEB's copyright names the notices")
                 .contains("/usr/share/doc/porelo-mcp/THIRD-PARTY-NOTICES");
         assertThat(components)
-                .as("the bill's components, each as group:artifact:version")
+                .as("the bill's OpenTelemetry components, its exporter among them")
+                .anyMatch(c -> c.startsWith("io.opentelemetry:opentelemetry-exporter-otlp:"));
+        assertThat(components)
+                .as("the bill's other components, each as group:artifact:version")
+                .filteredOn(c -> !c.startsWith("io.opentelemetry"))
                 .extracting(c -> c.substring(0, c.lastIndexOf(':')))
                 .containsExactlyInAnyOrder(
                         "org.fuin.porelo:porelo-wire",
                         "org.fuin.porelo:porelo-contracts-base",
                         "org.fuin.porelo:porelo-contracts-http",
                         "org.fuin.porelo:porelo-planner-client",
+                        "org.fuin.porelo:porelo-telemetry",
+                        "org.fuin.porelo:porelo-forge-http",
                         "org.jspecify:jspecify");
         assertThat(notices)
                 .as("the full Apache-2.0 and LGPL-3.0 texts the bill names for them")
@@ -226,7 +232,11 @@ class PackagesIT {
                         "GNU LESSER GENERAL PUBLIC LICENSE");
         for (String component : components) {
             String license =
-                    component.startsWith("org.fuin.porelo:porelo-planner-client:")
+                    Stream.of("planner-client", "telemetry", "forge-http")
+                                    .anyMatch(
+                                            each ->
+                                                    component.startsWith(
+                                                            "org.fuin.porelo:porelo-" + each + ":"))
                             ? "LGPL-3.0"
                             : "Apache-2.0";
             assertThat(section(notices, component))

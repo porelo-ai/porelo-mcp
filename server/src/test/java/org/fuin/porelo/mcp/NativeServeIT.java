@@ -138,6 +138,137 @@ class NativeServeIT {
         }
     }
 
+    // Harm: a native build that lacks a part of the exporter records nothing, and nobody is told.
+    @Test
+    void aCallsSpanMeasureAndTraceReachTheCollectorTheEnvironmentNames() throws Exception {
+        Map<String, String> sent = new java.util.concurrent.ConcurrentHashMap<>();
+        var collector =
+                com.sun.net.httpserver.HttpServer.create(
+                        new java.net.InetSocketAddress(
+                                java.net.InetAddress.getLoopbackAddress(), 0),
+                        0);
+        collector.createContext(
+                "/",
+                exchange -> {
+                    byte[] body = exchange.getRequestBody().readAllBytes();
+                    if ("gzip".equals(exchange.getRequestHeaders().getFirst("Content-Encoding"))) {
+                        body =
+                                new java.util.zip.GZIPInputStream(
+                                                new java.io.ByteArrayInputStream(body))
+                                        .readAllBytes();
+                    }
+                    sent.merge(
+                            exchange.getRequestURI().getPath(),
+                            new String(body, StandardCharsets.ISO_8859_1),
+                            String::concat);
+                    exchange.sendResponseHeaders(200, -1);
+                    exchange.close();
+                });
+        collector.start();
+        Map<String, StandInDaemon.Method> methods =
+                Map.of(
+                        "McpMethods",
+                        (parameters, replies) ->
+                                replies.last(StdioCommandTest.never(List.of("Panic"))),
+                        "List",
+                        (parameters, replies) -> replies.last(Map.of("tasks", List.of())));
+        try (var daemon = new StandInDaemon(directory, StandInDaemon.document(), methods)) {
+            ProcessBuilder builder =
+                    new ProcessBuilder(
+                            executable(), "tasks", "--daemon-socket", daemon.socket().toString());
+            builder.environment().remove("OTEL_SDK_DISABLED");
+            builder.environment()
+                    .put(
+                            "OTEL_EXPORTER_OTLP_ENDPOINT",
+                            "http://127.0.0.1:" + collector.getAddress().getPort());
+            builder.redirectError(ProcessBuilder.Redirect.INHERIT);
+            Process process = builder.start();
+            try (OutputStream in = process.getOutputStream()) {
+                in.write(
+                        (ContractToolsTest.request(1, "tools/call", Map.of("name", "List")) + "\n")
+                                .getBytes(StandardCharsets.UTF_8));
+            }
+            String out =
+                    new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+
+            assertThat(process.waitFor(20, TimeUnit.SECONDS)).as("it ends with its input").isTrue();
+            assertThat(out).as("the call is answered").contains("\"isError\":false");
+            assertThat(sent.get("/v1/traces"))
+                    .as("the span and its service")
+                    .contains("tools/call List")
+                    .contains("porelo-mcp");
+            assertThat(sent.get("/v1/metrics"))
+                    .as("the duration")
+                    .contains("mcp.server.operation.duration");
+            assertThat(
+                            daemon.received.stream()
+                                    .filter(each -> each.getKey().equals("List"))
+                                    .findFirst()
+                                    .orElseThrow()
+                                    .getValue()
+                                    .header("traceparent"))
+                    .as("the daemon gets the trace")
+                    .isNotNull();
+        } finally {
+            collector.stop(0);
+        }
+    }
+
+    // Harm: a collector that takes connections and never answers holds a call back, or holds the
+    // stop until porelod kills the process.
+    @Test
+    void aCollectorThatNeverAnswersHoldsNeitherACallNorTheStop() throws Exception {
+        Map<String, StandInDaemon.Method> methods =
+                Map.of("List", (parameters, replies) -> replies.last(Map.of("tasks", List.of())));
+        try (var silent =
+                        new java.net.ServerSocket(
+                                0, 50, java.net.InetAddress.getLoopbackAddress());
+                var daemon = new StandInDaemon(directory, StandInDaemon.document(), methods)) {
+            Path mcp = Files.createDirectory(directory.resolve("mcp"));
+            Files.setPosixFilePermissions(mcp, PosixFilePermissions.fromString("rwx------"));
+            Path socket = mcp.resolve("t.sock");
+            ProcessBuilder builder =
+                    new ProcessBuilder(
+                            executable(),
+                            "serve",
+                            "--task",
+                            "porelo-walk357_t-1",
+                            "--socket",
+                            socket.toString(),
+                            "--daemon-socket",
+                            daemon.socket().toString());
+            builder.environment().remove("OTEL_SDK_DISABLED");
+            builder.environment()
+                    .put(
+                            "OTEL_EXPORTER_OTLP_ENDPOINT",
+                            "http://127.0.0.1:" + silent.getLocalPort());
+            Process process = builder.start();
+            try (OutputStream in = process.getOutputStream()) {
+                in.write((McpHttpServerTest.TOKEN + "\n").getBytes(StandardCharsets.US_ASCII));
+            }
+            try {
+                new ServeCommandTest.Started(process).awaitReady();
+
+                String answer =
+                        request(
+                                socket,
+                                McpHttpServerTest.post(
+                                        ContractToolsTest.request(
+                                                1, "tools/call", Map.of("name", "List")),
+                                        "Bearer " + McpHttpServerTest.TOKEN));
+                process.destroy();
+
+                assertThat(answer).as("the call is answered").contains("\"isError\":false");
+                assertThat(process.waitFor(9, TimeUnit.SECONDS))
+                        .as("it exits below the ten seconds porelod gives it")
+                        .isTrue();
+                assertThat(process.exitValue()).as("stopped on SIGTERM").isZero();
+            } finally {
+                process.destroyForcibly();
+            }
+        }
+    }
+
     // Harm: a native build whose planner client - its sockets, its HTTP - was left out.
     @Test
     void plannerOffersThePlannersOperationsMarkedForAgentsAndCallsThem() throws Exception {

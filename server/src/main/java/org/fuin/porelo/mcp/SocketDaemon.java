@@ -1,12 +1,13 @@
 package org.fuin.porelo.mcp;
 
-import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import org.fuin.porelo.contracts.base.Json;
@@ -35,7 +36,12 @@ public final class SocketDaemon implements Daemon {
 
     private final Path socket;
 
+    private final Tracing tracing;
+
     private volatile Map<String, OpenApiTools.Route> routes = Map.of();
+
+    /** The names of the refusals the description names. */
+    private volatile Set<String> refusals = Set.of();
 
     /**
      * Names the socket; nothing is connected yet.
@@ -43,7 +49,18 @@ public final class SocketDaemon implements Daemon {
      * @param socket The daemon's socket.
      */
     public SocketDaemon(Path socket) {
+        this(socket, Tracing.NONE);
+    }
+
+    /**
+     * Names the socket, each call of a tool recorded.
+     *
+     * @param socket The daemon's socket.
+     * @param tracing Records the calls and gives each its trace.
+     */
+    SocketDaemon(Path socket, Tracing tracing) {
         this.socket = socket;
+        this.tracing = tracing;
     }
 
     /** The daemon's socket. */
@@ -59,7 +76,7 @@ public final class SocketDaemon implements Daemon {
      * @throws CallFailed When the daemon cannot be reached or does not answer it.
      * @throws IllegalArgumentException When what it answers is no description of porelod's.
      */
-    OpenApiTools.DaemonDescription describe(PrintStream err) {
+    OpenApiTools.DaemonDescription describe(Lines err) {
         final PlainAnswer answer =
                 once(
                         new PlainRequest(
@@ -73,6 +90,7 @@ public final class SocketDaemon implements Daemon {
         final OpenApiTools.DaemonDescription described =
                 OpenApiTools.ofDaemon(new String(answer.body(), StandardCharsets.UTF_8), err);
         routes = described.routes();
+        refusals = described.errors().keySet();
         return described;
     }
 
@@ -88,7 +106,19 @@ public final class SocketDaemon implements Daemon {
     @Override
     public Map<String, Object> call(
             String method, Map<String, Object> parameters, Cancellation cancellation) {
-        return reply(once(request(route(method), parameters, JSON), Limits.none(), cancellation));
+        final OpenApiTools.Route route = route(method);
+        try (Tracing.Outgoing sent = sent(method, route)) {
+            try {
+                return reply(
+                        once(
+                                request(route, parameters, JSON, sent.headers()),
+                                Limits.none(),
+                                cancellation));
+            } catch (CallFailed ex) {
+                sent.failed(ErrorNames.ofDaemon(ex, refusals));
+                throw ex;
+            }
+        }
     }
 
     /**
@@ -103,7 +133,7 @@ public final class SocketDaemon implements Daemon {
     public Map<String, Object> ask(String method, Map<String, Object> parameters) {
         return reply(
                 once(
-                        request(route(method), parameters, JSON),
+                        request(route(method), parameters, JSON, List.of()),
                         Limits.within(ASK),
                         new Cancellation()));
     }
@@ -120,13 +150,34 @@ public final class SocketDaemon implements Daemon {
             each.accept(reply);
             return reply;
         }
+        try (Tracing.Outgoing sent = sent(method, route)) {
+            try {
+                return streamed(route, parameters, sent.headers(), each, cancellation);
+            } catch (CallFailed ex) {
+                sent.failed(ErrorNames.ofDaemon(ex, refusals));
+                throw ex;
+            }
+        }
+    }
+
+    /** The span of a tool's call; the signing of a request is part of that request. */
+    private Tracing.Outgoing sent(String method, OpenApiTools.Route route) {
+        return method.equals(TaskSigner.NAME) ? Tracing.none() : tracing.toDaemon(route.path());
+    }
+
+    private Map<String, Object> streamed(
+            OpenApiTools.Route route,
+            Map<String, Object> parameters,
+            List<Header> trace,
+            Consumer<Map<String, Object>> each,
+            Cancellation cancellation) {
         final AtomicReference<Map<String, Object>> last = new AtomicReference<>(Map.of());
         try (HttpClient client = client()) {
             // A cancel closes the connection, which ends a read that waits for the next change.
             cancellation.onCancel(client::close);
             final PlainAnswer instead =
                     client.plainStream(
-                            request(route, parameters, EVENTS),
+                            request(route, parameters, EVENTS, trace),
                             Limits.none(),
                             event -> {
                                 if (cancellation.cancelled()) {
@@ -172,11 +223,17 @@ public final class SocketDaemon implements Daemon {
     }
 
     private static PlainRequest request(
-            OpenApiTools.Route route, Map<String, Object> parameters, String accept) {
+            OpenApiTools.Route route,
+            Map<String, Object> parameters,
+            String accept,
+            List<Header> trace) {
+        final List<Header> headers = new ArrayList<>(trace);
+        headers.add(new Header("Accept", accept));
+        headers.add(new Header("Content-Type", JSON));
         return new PlainRequest(
                 "POST",
                 route.path(),
-                List.of(new Header("Accept", accept), new Header("Content-Type", JSON)),
+                List.copyOf(headers),
                 Json.write(parameters).getBytes(StandardCharsets.UTF_8));
     }
 

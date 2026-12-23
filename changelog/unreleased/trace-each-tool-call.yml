@@ -1,0 +1,2 @@
+title: 'Record each tool call as an OpenTelemetry span with its duration, and hand its trace on to the daemon and the planner. The trace of a person''s client, or the one Porelo''s gateway sends for a task, is continued; one the task itself names is only linked. Spans, durations and log lines go to the collector configured or to the local one, and hold names alone: never an argument, an answer or a token.'
+type: added

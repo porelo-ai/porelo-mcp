@@ -14,6 +14,8 @@
     <properties>
         <!-- JSON, and HTTP over a Unix socket to the daemon and the planner; the contracts themselves only in tests. -->
         <porelo-contracts.version>0.1.0-SNAPSHOT</porelo-contracts.version>
+        <!-- Records the tool calls and sends them to the collector. -->
+        <porelo-telemetry.version>0.1.0-SNAPSHOT</porelo-telemetry.version>
         <!-- The limits' factors. -->
         <porelo.version>0.5.1-SNAPSHOT</porelo.version>
         <!-- The planner's sockets and its task form, held by the planner alone. -->
@@ -56,6 +58,11 @@
             <groupId>org.fuin.porelo</groupId>
             <artifactId>porelo-planner-client</artifactId>
             <version>${porelo-planner-client.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>org.fuin.porelo</groupId>
+            <artifactId>porelo-telemetry</artifactId>
+            <version>${porelo-telemetry.version}</version>
         </dependency>
         <dependency>
             <groupId>org.jspecify</groupId>
@@ -115,6 +122,10 @@
                     <systemPropertyVariables>
                         <mcp.version>${deb.version}</mcp.version>
                     </systemPropertyVariables>
+                    <!-- No test sends to a collector that happens to run where it runs. -->
+                    <environmentVariables>
+                        <OTEL_SDK_DISABLED>true</OTEL_SDK_DISABLED>
+                    </environmentVariables>
                 </configuration>
             </plugin>
         </plugins>
@@ -416,6 +427,9 @@
                                 <mcp.zlib.floor>${mcp.zlib.floor}</mcp.zlib.floor>
                                 <mcp.java.floor>${java.floor}</mcp.java.floor>
                             </systemPropertyVariables>
+                            <environmentVariables>
+                                <OTEL_SDK_DISABLED>true</OTEL_SDK_DISABLED>
+                            </environmentVariables>
                         </configuration>
                     </plugin>
                 </plugins>

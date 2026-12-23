@@ -1,7 +1,6 @@
 package org.fuin.porelo.mcp;
 
 import java.io.IOException;
-import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.List;
@@ -186,7 +185,7 @@ final class StandInDaemon implements AutoCloseable {
 
     /** A document as porelo-mcp reads it. */
     static OpenApiTools.DaemonDescription read(String document) {
-        return OpenApiTools.ofDaemon(document, new PrintStream(System.err, true));
+        return OpenApiTools.ofDaemon(document, Lines.printed(System.err));
     }
 
     /**
@@ -218,6 +217,9 @@ final class StandInDaemon implements AutoCloseable {
 
     /** The calls the stand-in received, as name and parameters. */
     final List<Map.Entry<String, Map<String, Object>>> calls = new CopyOnWriteArrayList<>();
+
+    /** The same calls and {@code Info}, each with its request, headers among it. */
+    final List<Map.Entry<String, Received>> received = new CopyOnWriteArrayList<>();
 
     private final HttpStandIn server;
 
@@ -262,14 +264,15 @@ final class StandInDaemon implements AutoCloseable {
         server.on(
                 "POST",
                 route.path(),
-                (received, answering) -> {
+                (request, answering) -> {
+                    received.add(Map.entry(name, request));
                     try {
                         method.call(
                                 object(
                                         Json.parseDecimals(
                                                 new String(
-                                                        received.body(), StandardCharsets.UTF_8))),
-                                new Replies(received, answering));
+                                                        request.body(), StandardCharsets.UTF_8))),
+                                new Replies(request, answering));
                     } catch (CallFailed ex) {
                         final String refusal = ex.refusal();
                         final Map<String, Object> parameters = ex.parameters();
@@ -283,8 +286,13 @@ final class StandInDaemon implements AutoCloseable {
 
     /** The daemon as porelo-mcp reaches it, its description read. */
     SocketDaemon reached() {
-        final SocketDaemon daemon = new SocketDaemon(socket());
-        daemon.describe(new PrintStream(System.err, true));
+        return reached(Tracing.NONE);
+    }
+
+    /** The same, its calls recorded. */
+    SocketDaemon reached(Tracing tracing) {
+        final SocketDaemon daemon = new SocketDaemon(socket(), tracing);
+        daemon.describe(Lines.printed(System.err));
         return daemon;
     }
 

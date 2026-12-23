@@ -26,7 +26,7 @@ final class CheckCommand {
         final SocketDaemon daemon = new SocketDaemon(socket);
         final List<Tool> tools;
         try {
-            tools = daemon.describe(err).tools();
+            tools = daemon.describe(Lines.printed(err)).tools();
         } catch (CallFailed ex) {
             err.println(
                     "porelo-mcp: GET /openapi on "

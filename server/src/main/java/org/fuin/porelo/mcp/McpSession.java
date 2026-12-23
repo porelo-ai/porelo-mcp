@@ -3,6 +3,7 @@ package org.fuin.porelo.mcp;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
 import org.fuin.porelo.contracts.base.Json;
 import org.fuin.porelo.contracts.base.JsonException;
 import org.jspecify.annotations.Nullable;
@@ -61,6 +62,7 @@ public final class McpSession {
 
     private final Toolbox toolbox;
     private final String version;
+    private final Tracing tracing;
 
     /**
      * Serves the daemon's tools, a run's {@code result} shown as the daemon's contract says.
@@ -93,8 +95,20 @@ public final class McpSession {
      * @param version This program's version, as {@code initialize} names it.
      */
     McpSession(Toolbox toolbox, String version) {
+        this(toolbox, version, Tracing.NONE);
+    }
+
+    /**
+     * Serves the tools of a toolbox, each call recorded.
+     *
+     * @param toolbox The tools and where each call goes.
+     * @param version This program's version, as {@code initialize} names it.
+     * @param tracing Records the tool calls.
+     */
+    McpSession(Toolbox toolbox, String version, Tracing tracing) {
         this.toolbox = toolbox;
         this.version = version;
+        this.tracing = tracing;
     }
 
     /** How long a client may keep the discovery and the tool list. */
@@ -121,6 +135,18 @@ public final class McpSession {
      * @return The answer, or {@code null} for a notification, a response, or a call that streams.
      */
     @Nullable String handle(String message, @Nullable Streams streams) {
+        return handle(message, streams, Tracing.Caller.NONE);
+    }
+
+    /**
+     * Answers one message, as {@link #handle(String, Streams)} does, of a known caller.
+     *
+     * @param message One JSON-RPC message.
+     * @param streams Where streamed calls run, or {@code null} to answer every call at once.
+     * @param caller The trace that came with it.
+     * @return As above.
+     */
+    @Nullable String handle(String message, @Nullable Streams streams, Tracing.Caller caller) {
         final Object parsed;
         try {
             parsed = Json.parseDecimals(message);
@@ -178,13 +204,14 @@ public final class McpSession {
                     method,
                     parameters,
                     parameters.get("_meta") instanceof Map<?, ?> meta ? meta : Map.of(),
-                    streams);
+                    streams,
+                    caller);
         }
         return switch (method) {
             case "initialize" -> result(id, initialize(parameters));
             case "ping" -> result(id, Map.of());
             case "tools/list" -> result(id, Map.of("tools", listed()));
-            case "tools/call" -> call(id, parameters, streams, false);
+            case "tools/call" -> call(id, parameters, streams, false, caller);
             default -> error(id, METHOD_NOT_FOUND, "No method '" + method + "'");
         };
     }
@@ -198,7 +225,8 @@ public final class McpSession {
             String method,
             Map<String, Object> parameters,
             Map<?, ?> meta,
-            @Nullable Streams streams) {
+            @Nullable Streams streams,
+            Tracing.Caller caller) {
         final Object asked = meta.get(PROTOCOL_VERSION);
         if (!(asked instanceof String requested)) {
             return error(id, INVALID_PARAMS, PROTOCOL_VERSION + " must be a string");
@@ -218,7 +246,7 @@ public final class McpSession {
                 listed.put("cacheScope", "private");
                 yield result(id, complete(listed));
             }
-            case "tools/call" -> call(id, parameters, streams, true);
+            case "tools/call" -> call(id, parameters, streams, true, caller);
             default ->
                     error(id, METHOD_NOT_FOUND, "No method '" + method + "' in MCP " + requested);
         };
@@ -308,21 +336,30 @@ public final class McpSession {
     }
 
     private @Nullable String call(
-            Object id, Map<String, Object> parameters, @Nullable Streams streams, boolean modern) {
+            Object id,
+            Map<String, Object> parameters,
+            @Nullable Streams streams,
+            boolean modern,
+            Tracing.Caller caller) {
+        final Tracing.Arrived arrived = tracing.arrived(caller, parameters.get("_meta"));
         if (!(parameters.get("name") instanceof String name)) {
+            arrived.refused(null, String.valueOf(INVALID_PARAMS));
             return error(id, INVALID_PARAMS, "tools/call names no tool");
         }
         final @Nullable Tool tool;
         try {
             tool = toolbox.tool(name);
         } catch (CallFailed ex) {
+            arrived.refused(null, ErrorNames.of(ex, toolbox.refusals()));
             return error(id, INTERNAL_ERROR, String.valueOf(ex.getMessage()));
         }
         if (tool == null) {
+            arrived.refused(null, String.valueOf(INVALID_PARAMS));
             return error(id, INVALID_PARAMS, "No tool '" + name + "'");
         }
         final Object arguments = parameters.get("arguments");
         if (arguments != null && !(arguments instanceof Map<?, ?>)) {
+            arrived.refused(tool, String.valueOf(INVALID_PARAMS));
             return error(id, INVALID_PARAMS, "arguments must be an object");
         }
         @SuppressWarnings("unchecked")
@@ -340,26 +377,49 @@ public final class McpSession {
                             id,
                             cancellation -> {
                                 final String answer =
-                                        stream(
-                                                id,
+                                        recorded(
+                                                arrived,
                                                 tool,
-                                                given,
-                                                token,
-                                                streams,
                                                 cancellation,
-                                                modern);
+                                                span ->
+                                                        stream(
+                                                                id,
+                                                                tool,
+                                                                given,
+                                                                token,
+                                                                streams,
+                                                                cancellation,
+                                                                modern,
+                                                                span));
                                 // A cancelled request gets no answer, as MCP says.
                                 streams.send(cancellation, answer);
                             });
-            return started ? null : busy(id);
+            return started ? null : busy(id, arrived, tool);
         }
         if (streams != null) {
             return streams.once(
                     id,
-                    cancellation -> answered(id, tool, given, cancellation, modern),
-                    () -> busy(id));
+                    cancellation -> answered(id, tool, given, cancellation, modern, arrived),
+                    () -> busy(id, arrived, tool));
         }
-        return answered(id, tool, given, new Cancellation(), modern);
+        return answered(id, tool, given, new Cancellation(), modern, arrived);
+    }
+
+    /** Runs a call inside its span, which ends with the call or with its cancel. */
+    private static String recorded(
+            Tracing.Arrived arrived,
+            Tool tool,
+            Cancellation cancellation,
+            Function<Tracing.Answering, String> call) {
+        try (Tracing.Answering span = arrived.begin(tool)) {
+            cancellation.onCancel(span::cancelled);
+            try {
+                return call.apply(span);
+            } catch (RuntimeException | Error ex) {
+                span.failed(ex.getClass().getSimpleName());
+                throw ex;
+            }
+        }
     }
 
     /** A call answered once: the daemon's reply, or its refusal. */
@@ -368,17 +428,33 @@ public final class McpSession {
             Tool tool,
             Map<String, Object> given,
             Cancellation cancellation,
-            boolean modern) {
+            boolean modern,
+            Tracing.Arrived arrived) {
+        return recorded(
+                arrived,
+                tool,
+                cancellation,
+                span -> answered(id, tool, given, cancellation, modern, span));
+    }
+
+    private String answered(
+            Object id,
+            Tool tool,
+            Map<String, Object> given,
+            Cancellation cancellation,
+            boolean modern,
+            Tracing.Answering span) {
         final Map<String, Object> reply;
         try {
             reply = toolbox.daemon(tool).call(tool.method(), given, cancellation);
         } catch (CallFailed ex) {
-            return failed(id, ex, modern);
+            return failed(id, ex, modern, span);
         }
         return result(id, toolResult(reply, false, modern, toolbox.runResults(tool)));
     }
 
-    private static String busy(Object id) {
+    private static String busy(Object id, Tracing.Arrived arrived, Tool tool) {
+        arrived.refused(tool, String.valueOf(INVALID_REQUEST));
         return error(
                 id,
                 INVALID_REQUEST,
@@ -393,7 +469,8 @@ public final class McpSession {
             Object token,
             Streams streams,
             Cancellation cancellation,
-            boolean modern) {
+            boolean modern,
+            Tracing.Answering span) {
         final long[] count = {0};
         final Map<String, Object> last;
         try {
@@ -404,13 +481,14 @@ public final class McpSession {
                             reply -> streams.send(cancellation, progress(token, ++count[0], reply)),
                             cancellation);
         } catch (CallFailed ex) {
-            return failed(id, ex, modern);
+            return failed(id, ex, modern, span);
         }
         return result(id, toolResult(last, false, modern, toolbox.runResults(tool)));
     }
 
     /** A daemon's refusal as the tool's error, or a broken connection as a protocol error. */
-    private String failed(Object id, CallFailed ex, boolean modern) {
+    private String failed(Object id, CallFailed ex, boolean modern, Tracing.Answering span) {
+        span.failed(ErrorNames.of(ex, toolbox.refusals()));
         final String refusal = ex.refusal();
         if (refusal == null) {
             return error(id, INTERNAL_ERROR, String.valueOf(ex.getMessage()));

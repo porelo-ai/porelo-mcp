@@ -54,8 +54,8 @@ by `porelod` alone; `porelo-mcp` passes every answer and refusal on as it came.
 
 - Before binding, `porelo-mcp` refuses to start when `--socket` already exists, or when its directory is a symbolic
   link, is not owned by its own uid, or has a mode other than `0700`.
-- It binds `--socket` and sets its mode to `0600`. It speaks MCP streamable HTTP on the path `/mcp` and has no TCP port.
-  The gateway on the host connects to it; the task's container never sees it.
+- It binds `--socket` and sets its mode to `0600`. It speaks MCP streamable HTTP on the path `/mcp` and listens on no
+  TCP port. The gateway on the host connects to it; the task's container never sees it.
 - On every connection it reads the peer's credentials (`SO_PEERCRED`) and closes, without an answer, a connection whose
   peer uid is not its own.
 - A connection that ends by a fault of `porelo-mcp`'s own is named on standard error in one line,
@@ -159,6 +159,46 @@ a client can tell which build it talks to.
   | 2 | refused at start: wrong arguments, a refused token, or a socket path or directory refused | failed, with the code |
   | 3 | the daemon socket was not reachable, or its description not readable, before `ready` | could not reach its daemon socket, with the code |
   | 64 | refused at start: the limits line | failed, with the code |
+
+## What is recorded
+
+- `porelo-mcp` records each `tools/call` with OpenTelemetry, by the library `porelo-telemetry`, and sends spans,
+  durations and its log lines as OTLP over HTTP to a collector: the one place it connects to over TCP. It records
+  nothing of `initialize`, `ping`, `tools/list` or a refused HTTP request, and `--check` records nothing at all.
+- The environment it is started with decides, in every mode. `porelod` gives `serve` these three:
+
+  | Variable | Meaning |
+  |---|---|
+  | `OTEL_EXPORTER_OTLP_ENDPOINT` | the collector's address; without it `http://127.0.0.1:4318`, where nothing is said when no collector answers |
+  | `OTEL_SDK_DISABLED` | `true` records and sends nothing |
+  | `TRACEPARENT` | the trace the process was started in, which each call's span links |
+
+- **The span of a call** is `tools/call <tool>`, or `tools/call unknown` for a name nobody offers. It ends with the
+  answer or with the cancel, whichever comes first.
+  - Over stdio it continues the trace the client names as `traceparent` in the request's `_meta`.
+  - On a task's socket it continues the one in the HTTP header `traceparent`, which Porelo's gateway sets after it took
+    the agent's off. One in `_meta` is the agent's own choice and is only linked.
+  - Without a trace, or with a malformed or doubled one, the call opens a trace of its own. It is never refused for it.
+    A `tracestate` is never read or passed on.
+- **Each request a call makes** to the daemon or the planner is a span below it and carries that span's `traceparent` as
+  a header, on both of the planner's sockets outside what a task signs. `GET /run`, the reading of a description,
+  `SignFor`, `ToolsGranted` and `McpMethods` have no span and carry no trace.
+- **What it holds** is names alone:
+  - The call: `mcp.method.name`, `gen_ai.tool.name`, `network.transport`, `porelo.mcp.mode`, and in `serve`
+    `porelo.task`.
+  - A request to the daemon: `rpc.system`, `rpc.service`, `rpc.method`.
+  - A request to the planner: `http.request.method`, `url.template`, which is the path with its parameters not filled
+    in, and `http.response.status_code`.
+  - `error.type` of what failed: a refusal's name where the backend's description names it, else `_OTHER`; the reason
+    the planner was not reached; `cancelled`; or JSON-RPC's code.
+- **The duration** is the histogram `mcp.server.operation.duration`, by tool, mode and `error.type`. It counts the
+  finding of the tool too, which may read the planner's description; the span starts once the tool is found.
+- **A log line** is printed whole and exported with its fixed words and names alone, without a path or what a client,
+  the daemon or the planner said. The line of a failed connection carries its call's trace.
+- No argument, answer, token, request id or name a client made up is recorded.
+- On its way out `porelo-mcp` sends what is left for at most half a second. In `serve` this comes after the wait for its
+  connections and stays with it well below the time `porelod` gives it. `tasks` and `planner` end at once on a signal,
+  and what they had not sent by then is lost; the end of standard input loses nothing.
 
 ## Outside a task: stdio
 

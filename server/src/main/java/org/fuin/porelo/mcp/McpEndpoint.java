@@ -5,6 +5,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
 import org.fuin.porelo.contracts.base.Json;
 import org.jspecify.annotations.Nullable;
@@ -41,6 +42,7 @@ final class McpEndpoint {
     /**
      * Answers one request.
      *
+     * @param began Told the trace of the tool call the request makes.
      * @return {@code true} when it was answered as a stream, whose watcher still reads the input.
      */
     boolean answer(
@@ -49,7 +51,8 @@ final class McpEndpoint {
             Runnable endDeadline,
             Runnable armDeadline,
             Runnable closeClient,
-            Streams.Watch watch)
+            Streams.Watch watch,
+            Consumer<@Nullable String> began)
             throws IOException {
         final HttpRequestHead head;
         try {
@@ -97,7 +100,11 @@ final class McpEndpoint {
         // The deadline bounds the client: its request, and below its taking of the answer. How long
         // the daemon works on a call is the daemon's to bound.
         endDeadline.run();
-        final String answered = session.handle(message, streams);
+        final String answered =
+                session.handle(
+                        message,
+                        streams,
+                        new Tracing.Caller(head.header(Tracing.TRACEPARENT), began));
         if (streams.started()) {
             // A stream runs until it ends or is cancelled.
             // A client that closes its end - or half-closes it, which MCP clients do not - has

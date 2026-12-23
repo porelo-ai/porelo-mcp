@@ -7,6 +7,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Map;
 import java.util.Set;
+import org.fuin.porelo.telemetry.Telemetry;
 import org.fuin.porelo.wire.LimitFactors;
 import org.jspecify.annotations.Nullable;
 
@@ -29,27 +30,33 @@ final class ServeCommand {
             Main.Arguments arguments,
             InputStream in,
             PrintStream out,
-            PrintStream err,
-            Map<String, String> environment) {
+            Map<String, String> environment,
+            Telemetry telemetry) {
+        final Lines err = Commands.lines(telemetry);
         final Map<String, String> options;
         try {
             options =
                     Commands.options(
                             arguments.rest(), Set.of("--task", "--socket", "--daemon-socket"));
         } catch (StartRefused ex) {
-            err.println("porelo-mcp: " + ex.getMessage());
+            err.say("porelo-mcp: " + ex.getMessage(), "porelo-mcp: the start was refused");
             return Main.REFUSED;
         }
         final String task = java.util.Objects.requireNonNull(options.get("--task"));
+        final String named = "porelo-mcp: " + task + ": ";
+        final Tracing tracing =
+                new Tracing(
+                        telemetry, Tracing.Mode.SERVE, task, environment.get(Tracing.STARTED_IN));
         final Path socket;
         final SocketDaemon daemon;
         try {
             socket = Commands.path("--socket", options.get("--socket"));
             daemon =
                     new SocketDaemon(
-                            Commands.path("--daemon-socket", options.get("--daemon-socket")));
+                            Commands.path("--daemon-socket", options.get("--daemon-socket")),
+                            tracing);
         } catch (StartRefused ex) {
-            err.println("porelo-mcp: " + task + ": " + ex.getMessage());
+            err.say(named + ex.getMessage(), named + "a socket's path was refused");
             return Main.REFUSED;
         }
         final BearerToken token;
@@ -57,11 +64,12 @@ final class ServeCommand {
             token = BearerToken.read(in);
             in.close();
         } catch (StartRefused ex) {
-            err.println("porelo-mcp: " + task + ": " + ex.getMessage());
+            err.say(named + ex.getMessage(), named + "the token was refused");
             return Main.REFUSED;
         } catch (IOException ex) {
-            err.println(
-                    "porelo-mcp: " + task + ": standard input cannot be read: " + ex.getMessage());
+            err.say(
+                    named + "standard input cannot be read: " + ex.getMessage(),
+                    named + "standard input cannot be read");
             return Main.REFUSED;
         }
         final Toolbox toolbox;
@@ -72,16 +80,26 @@ final class ServeCommand {
             toolbox =
                     description.routes().containsKey(TaskSigner.NAME)
                             ? taskTools(
-                                    description, daemon, task, arguments.limits(), err, environment)
-                            : Toolbox.of(description.tools(), daemon, true);
+                                    description,
+                                    daemon,
+                                    task,
+                                    arguments.limits(),
+                                    err,
+                                    environment,
+                                    tracing)
+                            : Toolbox.of(
+                                    description.tools(),
+                                    daemon,
+                                    true,
+                                    description.errors().keySet());
         } catch (CallFailed | IllegalArgumentException ex) {
-            err.println(
-                    "porelo-mcp: "
-                            + task
-                            + ": the daemon at "
+            err.say(
+                    named
+                            + "the daemon at "
                             + daemon.socket()
                             + " gave no description: "
-                            + ex.getMessage());
+                            + ex.getMessage(),
+                    named + "the daemon gave no description");
             return Main.NO_DAEMON;
         }
         // Handled from here on, so a stop while binding still removes the path and exits 0.
@@ -105,23 +123,19 @@ final class ServeCommand {
                     new McpHttpServer(
                             socket,
                             token,
-                            new McpSession(toolbox, Commands.version()),
+                            new McpSession(toolbox, Commands.version(), tracing),
                             McpHttpServer.sameUserAs(SocketPlace.check(socket)),
                             arguments.limits().services(DEADLINE),
                             arguments.limits().machines(PATIENCE),
                             task,
                             err);
         } catch (StartRefused ex) {
-            err.println("porelo-mcp: " + task + ": " + ex.getMessage());
+            err.say(named + ex.getMessage(), named + "the socket's place was refused");
             return Main.REFUSED;
         } catch (IOException ex) {
-            err.println(
-                    "porelo-mcp: "
-                            + task
-                            + ": the socket "
-                            + socket
-                            + " cannot be bound: "
-                            + ex.getMessage());
+            err.say(
+                    named + "the socket " + socket + " cannot be bound: " + ex.getMessage(),
+                    named + "the socket cannot be bound");
             return Main.REFUSED;
         }
         bound.set(server);
@@ -135,7 +149,7 @@ final class ServeCommand {
         try {
             server.serve();
         } catch (IOException ex) {
-            err.println("porelo-mcp: " + task + ": serving failed: " + ex.getMessage());
+            err.say(named + "serving failed: " + ex.getMessage(), named + "serving failed");
             return Main.FAILED;
         } finally {
             // On this thread too, so the process cannot exit before the path is gone.
@@ -150,13 +164,14 @@ final class ServeCommand {
             SocketDaemon daemon,
             String task,
             LimitFactors limits,
-            PrintStream err,
-            Map<String, String> environment) {
+            Lines err,
+            Map<String, String> environment,
+            Tracing tracing) {
         final TaskSigner signer = new TaskSigner(daemon, task);
         return new TaskTools(
                 description.tools(),
                 daemon,
-                PlannerClient.of(environment, limits, signer),
+                PlannerClient.of(environment, limits, signer, tracing),
                 signer,
                 new PlannerGrant(daemon::ask),
                 err,

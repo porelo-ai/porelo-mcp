@@ -606,6 +606,7 @@ class PlannerDaemonTest {
 
     private static final class FakePlanner implements Planner {
         private final List<Request> requests = new ArrayList<>();
+        private final List<@Nullable String> templates = new ArrayList<>();
         private Answer answer = new Answer(200, "application/json", "{}", null);
         private @Nullable Unavailable failure;
 
@@ -616,7 +617,9 @@ class PlannerDaemonTest {
 
         @Override
         public Answer call(Request request) {
-            requests.add(request);
+            // What goes out; the template beside it is for the record alone.
+            requests.add(new Request(request.method(), request.target(), request.body()));
+            templates.add(request.template());
             if (failure != null) {
                 throw failure;
             }

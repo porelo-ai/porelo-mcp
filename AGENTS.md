@@ -97,10 +97,12 @@ an RPM package of its own.
   grant itself, and the planner's check of each call alone counts.
 - **No secret value ever leaves through it.** The contract gives none, and a tool that would carry one is a fault of the
   contract, raised with porelo.
-- **It never listens on TCP.** For a task it serves MCP over HTTP on a Unix socket of mode `0600`, with a bearer token
-  and the peer's credentials checked; for a person's own client it speaks stdio: `porelo-mcp tasks` with the daemon's
-  tools, `porelo-mcp planner` with the running planner's operations marked for agents, on the planner's own socket. How
-  `porelod` starts and binds it is [doc/binding.md](doc/binding.md), the contract with porelo.
+- **It never listens on TCP, and the collector of its traces is the one place it connects to over TCP**
+  ([doc/binding.md](doc/binding.md#what-is-recorded)). No argument, answer, token or name a client made up is recorded.
+- **For a task it serves MCP over HTTP on a Unix socket of mode `0600`**, with a bearer token and the peer's credentials
+  checked; for a person's own client it speaks stdio: `porelo-mcp tasks` with the daemon's tools, `porelo-mcp planner`
+  with the running planner's operations marked for agents, on the planner's own socket. How `porelod` starts and binds
+  it is [doc/binding.md](doc/binding.md), the contract with porelo.
 - **Under `GPL-3.0-or-later`, and nothing goes to Maven Central.** Nothing builds against an artifact here.
 
 ## Work in this repository

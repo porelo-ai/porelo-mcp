@@ -15,6 +15,7 @@ import java.util.function.Supplier;
 import org.fuin.porelo.contracts.base.Json;
 import org.fuin.porelo.planner.client.PlannerSignature;
 import org.fuin.porelo.planner.client.PlannerSockets;
+import org.fuin.porelo.telemetry.TelemetryInMemory;
 import org.fuin.porelo.wire.LimitFactors;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -44,6 +45,12 @@ class TaskPlannerTest {
     private final List<AutoCloseable> closing = new ArrayList<>();
 
     private final ByteArrayOutputStream errors = new ByteArrayOutputStream();
+
+    /** What records the calls of the sessions opened next. */
+    private Tracing tracing = Tracing.NONE;
+
+    /** Where the sessions opened next say what went wrong. */
+    private Lines lines = Lines.printed(new PrintStream(errors, true, StandardCharsets.UTF_8));
 
     @BeforeEach
     void keysAndPlanner() throws Exception {
@@ -92,6 +99,77 @@ class TaskPlannerTest {
                 .as("each call reads the planner's run first")
                 .filteredOn(seen -> seen.startsWith("tasks GET /run "))
                 .hasSizeGreaterThanOrEqualTo(2);
+    }
+
+    // Harm: a task's planner call that no one can follow, a signature broken by the trace beside
+    // it, or porelo-mcp's own questions told a trace they are no part of.
+    @Test
+    void aTasksPlannerCallCarriesItsSpansTraceBesideTheSignatureAndNoOtherRequestDoes()
+            throws Exception {
+        try (TelemetryInMemory telemetry =
+                TelemetryInMemory.service("porelo-mcp", "0", Map.of(), System.err)) {
+            tracing = new Tracing(telemetry, Tracing.Mode.SERVE, "porelo-walk357_coord", null);
+            McpSession session = session(Map.of("SignFor", keys.signFor()));
+
+            Map<?, ?> answer =
+                    result(session.handle(call(1, "getStory", Map.of("story", "story-a"))));
+
+            assertThat(answer.get("isError")).as("answered: %s", answer).isEqualTo(false);
+            List<TelemetryInMemory.FinishedSpan> spans = telemetry.spans();
+            assertThat(spans)
+                    .as("the planner's request, then the call; none for a question of its own")
+                    .extracting(TelemetryInMemory.FinishedSpan::name)
+                    .containsExactly(
+                            "GET /projects/{project}/stories/{story}", "tools/call getStory");
+            assertThat(planner.traces)
+                    .as("only the call itself carries a trace, its client span's")
+                    .singleElement()
+                    .satisfies(
+                            sent -> {
+                                assertThat(sent.getKey())
+                                        .isEqualTo("tasks GET /projects/walk357/stories/story-a");
+                                assertThat(sent.getValue())
+                                        .startsWith(
+                                                "00-"
+                                                        + spans.get(0).traceId()
+                                                        + "-"
+                                                        + spans.get(0).spanId()
+                                                        + "-");
+                            });
+            assertThat(planner.callers).as("the signature holds").contains(PRINCIPAL);
+            assertThat(daemon.received)
+                    .as("the signing and the question for the grant carry none")
+                    .isNotEmpty()
+                    .allSatisfy(each -> assertThat(each.getValue().header("traceparent")).isNull());
+        }
+    }
+
+    // Harm: what porelod's refusal names leaving the machine in the line that says why no planner
+    // tools are offered.
+    @Test
+    void theLineOfARefusedSigningIsExportedByItsReasonAlone() throws Exception {
+        try (TelemetryInMemory telemetry =
+                TelemetryInMemory.service(
+                        "porelo-mcp",
+                        "0",
+                        Map.of(),
+                        new PrintStream(errors, true, StandardCharsets.UTF_8))) {
+            lines = Lines.of(telemetry.logger("porelo-mcp"));
+            StandInDaemon.Method refusing =
+                    (parameters, replies) -> {
+                        throw new CallFailed("TaskUncertified", Map.of("task", "planted-7f3a"));
+                    };
+
+            tools(session(Map.of("SignFor", refusing)));
+
+            assertThat(errors.toString(StandardCharsets.UTF_8))
+                    .as("printed whole")
+                    .contains("TaskUncertified")
+                    .contains("planted-7f3a");
+            assertThat(telemetry.lines())
+                    .extracting(TelemetryInMemory.ExportedLine::text)
+                    .containsExactly("porelo-mcp: no planner tools offered: NOT_SIGNED");
+        }
     }
 
     // Harm: an agent on a task's socket told a timeout or a bare failure while the Porelo-Vault is
@@ -1197,7 +1275,7 @@ class TaskPlannerTest {
             String task,
             LimitFactors limits)
             throws Exception {
-        return new McpSession(toolbox(document, methods, address, task, limits), "test");
+        return new McpSession(toolbox(document, methods, address, task, limits), "test", tracing);
     }
 
     private TaskTools toolbox(
@@ -1210,19 +1288,22 @@ class TaskPlannerTest {
         Path at = Files.createTempDirectory(directory, "d");
         daemon = new StandInDaemon(at, document, methods);
         closing.add(daemon);
-        SocketDaemon socket = new SocketDaemon(daemon.socket());
-        OpenApiTools.DaemonDescription described =
-                socket.describe(new PrintStream(errors, true, StandardCharsets.UTF_8));
+        SocketDaemon socket = new SocketDaemon(daemon.socket(), tracing);
+        OpenApiTools.DaemonDescription described = socket.describe(Lines.printed(System.err));
         TaskSigner signer = new TaskSigner(socket, task);
-        PrintStream err = new PrintStream(errors, true, StandardCharsets.UTF_8);
         return new TaskTools(
                 described.tools(),
                 socket,
                 new PlannerClient(
-                        address, PlannerClient.Connector.CLIENT, limits, Clock.systemUTC(), signer),
+                        address,
+                        PlannerClient.Connector.CLIENT,
+                        limits,
+                        Clock.systemUTC(),
+                        signer,
+                        tracing),
                 signer,
                 new PlannerGrant(socket::ask),
-                err,
+                lines,
                 described.errors());
     }
 

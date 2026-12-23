@@ -415,7 +415,8 @@ class HttpStreamsTest {
                         Duration.ofMillis(800),
                         McpHttpServerTest.PATIENCE,
                         "t-1",
-                        new java.io.PrintStream(java.io.OutputStream.nullOutputStream()));
+                        Lines.printed(
+                                new java.io.PrintStream(java.io.OutputStream.nullOutputStream())));
         serving =
                 Thread.ofPlatform()
                         .daemon()

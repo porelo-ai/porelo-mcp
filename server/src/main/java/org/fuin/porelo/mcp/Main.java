@@ -5,6 +5,7 @@ import java.io.PrintStream;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import org.fuin.porelo.telemetry.Telemetry;
 import org.fuin.porelo.wire.LimitFactors;
 import org.jspecify.annotations.Nullable;
 
@@ -62,6 +63,34 @@ public final class Main {
             PrintStream out,
             PrintStream err,
             Map<String, String> environment) {
+        return run(args, in, out, err, environment, Telemetry::service);
+    }
+
+    /** Opens what records the tool calls and the lines, as {@link Telemetry#service} does. */
+    @FunctionalInterface
+    interface Opening {
+        Telemetry open(
+                String name, String version, Map<String, String> environment, PrintStream lines);
+    }
+
+    /**
+     * Runs the command, recording to what is opened once its arguments are taken.
+     *
+     * @param args The arguments.
+     * @param in Standard input.
+     * @param out Standard output.
+     * @param err Standard error.
+     * @param environment The environment, the telemetry's settings among it.
+     * @param opening Opens the telemetry.
+     * @return The exit code.
+     */
+    static int run(
+            String[] args,
+            InputStream in,
+            PrintStream out,
+            PrintStream err,
+            Map<String, String> environment,
+            Opening opening) {
         final String mode = args.length == 0 ? "" : args[0];
         if (!Set.of("serve", "tasks", "planner", "--check").contains(mode)) {
             err.println(
@@ -82,12 +111,18 @@ public final class Main {
             err.println("porelo-mcp: " + LimitFactors.OPTION + ": " + ex.getMessage());
             return LIMITS_REFUSED;
         }
-        return switch (mode) {
-            case "--check" -> CheckCommand.run(arguments.rest(), out, err, environment);
-            case "tasks" -> TasksCommand.run(arguments.rest(), in, out, err, environment);
-            case "planner" -> PlannerCommand.run(arguments, in, out, err, environment);
-            default -> ServeCommand.run(arguments, in, out, err, environment);
-        };
+        if (mode.equals("--check")) {
+            return CheckCommand.run(arguments.rest(), out, err, environment);
+        }
+        // Closed on every way out, within its own bound.
+        try (Telemetry telemetry =
+                opening.open("porelo-mcp", Commands.version(), environment, err)) {
+            return switch (mode) {
+                case "tasks" -> TasksCommand.run(arguments.rest(), in, out, environment, telemetry);
+                case "planner" -> PlannerCommand.run(arguments, in, out, environment, telemetry);
+                default -> ServeCommand.run(arguments, in, out, environment, telemetry);
+            };
+        }
     }
 
     /**

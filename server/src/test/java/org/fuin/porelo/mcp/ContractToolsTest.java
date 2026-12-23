@@ -96,7 +96,8 @@ class ContractToolsTest {
                                         replies.last(
                                                 Map.of("greeting", parameters.get("name")))))) {
             SocketDaemon socket = new SocketDaemon(daemon.socket());
-            McpSession session = new McpSession(socket.describe(System.err).tools(), socket, "0");
+            McpSession session =
+                    new McpSession(socket.describe(Lines.printed(System.err)).tools(), socket, "0");
 
             Map<?, ?> listed =
                     (Map<?, ?>) result(session.handle(request(1, "tools/list", Map.of())));

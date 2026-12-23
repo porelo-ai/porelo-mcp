@@ -58,6 +58,9 @@ final class StandInPlanner implements AutoCloseable {
      */
     final List<Map.Entry<String, String>> bodies = Collections.synchronizedList(new ArrayList<>());
 
+    /** The trace each request that named one carried, by its socket, method and target. */
+    final List<Map.Entry<String, String>> traces = Collections.synchronizedList(new ArrayList<>());
+
     /** Whether it sends the head of its answer and then stops sending. */
     volatile boolean stalls;
 
@@ -163,6 +166,10 @@ final class StandInPlanner implements AutoCloseable {
         final String sent = new String(request.body(), StandardCharsets.UTF_8);
         seen.add(line + " " + request.headers() + " " + sent);
         bodies.add(Map.entry(line, sent));
+        final String trace = request.header("traceparent");
+        if (trace != null) {
+            traces.add(Map.entry(line, trace));
+        }
         if (request.target().equals("/run")) {
             if (tasks && request.method().equals("GET")) {
                 answer(answering, 200, "application/octet-stream", run.clone());

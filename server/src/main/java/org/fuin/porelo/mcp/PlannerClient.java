@@ -67,6 +67,8 @@ final class PlannerClient implements Planner {
 
     private final @Nullable Signer signer;
 
+    private final Tracing tracing;
+
     private final SecureRandom random = new SecureRandom();
 
     /** One socket of the planner. */
@@ -143,11 +145,32 @@ final class PlannerClient implements Planner {
             LimitFactors limits,
             Clock clock,
             @Nullable Signer signer) {
+        this(sockets, connector, limits, clock, signer, Tracing.NONE);
+    }
+
+    /**
+     * Calls the planner the sockets lead to, each request of a tool call recorded.
+     *
+     * @param sockets As above.
+     * @param connector As above.
+     * @param limits As above.
+     * @param clock As above.
+     * @param signer As above.
+     * @param tracing Records the requests and gives each its trace.
+     */
+    PlannerClient(
+            Supplier<PlannerSockets> sockets,
+            Connector connector,
+            LimitFactors limits,
+            Clock clock,
+            @Nullable Signer signer,
+            Tracing tracing) {
         this.sockets = sockets;
         this.connector = connector;
         this.limits = limits;
         this.clock = clock;
         this.signer = signer;
+        this.tracing = tracing;
     }
 
     /**
@@ -155,11 +178,17 @@ final class PlannerClient implements Planner {
      *
      * @param environment The process's environment, for {@code XDG_RUNTIME_DIR}.
      * @param limits The factors the limits follow.
+     * @param tracing Records the requests.
      * @return The client.
      */
-    static PlannerClient of(Map<String, String> environment, LimitFactors limits) {
+    static PlannerClient of(Map<String, String> environment, LimitFactors limits, Tracing tracing) {
         return new PlannerClient(
-                () -> sockets(environment), Connector.CLIENT, limits, Clock.systemUTC(), null);
+                () -> sockets(environment),
+                Connector.CLIENT,
+                limits,
+                Clock.systemUTC(),
+                null,
+                tracing);
     }
 
     /**
@@ -168,11 +197,18 @@ final class PlannerClient implements Planner {
      * @param environment The process's environment, for {@code XDG_RUNTIME_DIR}.
      * @param limits The factors the limits follow.
      * @param signer Signs each request.
+     * @param tracing Records the requests.
      * @return The client.
      */
-    static PlannerClient of(Map<String, String> environment, LimitFactors limits, Signer signer) {
+    static PlannerClient of(
+            Map<String, String> environment, LimitFactors limits, Signer signer, Tracing tracing) {
         return new PlannerClient(
-                () -> sockets(environment), Connector.CLIENT, limits, Clock.systemUTC(), signer);
+                () -> sockets(environment),
+                Connector.CLIENT,
+                limits,
+                Clock.systemUTC(),
+                signer,
+                tracing);
     }
 
     /**
@@ -328,14 +364,10 @@ final class PlannerClient implements Planner {
             headers.add(new Header("Content-Type", JSON));
         }
         final Duration limit = limits.services(request.method().equals("GET") ? READ : WRITE);
-        try {
-            return socket.call(
-                    new PlainRequest(
-                            request.method(),
-                            request.target(),
-                            List.copyOf(headers),
-                            request.body() == null ? null : body(request)),
-                    bounded(limit));
+        try (Tracing.Outgoing sent = tracing.toPlanner(request)) {
+            // Outside the bytes a task signs, as every header but the signed ones.
+            headers.addAll(sent.headers());
+            return answered(sent, socket, request, headers, limit);
         } catch (CallFailedException ex) {
             if (!ex.written()) {
                 throw notRunning(ex);
@@ -353,6 +385,31 @@ final class PlannerClient implements Planner {
                             + "); it may still carry it out: "
                             + wayBack(request),
                     ex);
+        }
+    }
+
+    /** The answer to a request, its span told how it went. */
+    private static PlainAnswer answered(
+            Tracing.Outgoing sent,
+            Socket socket,
+            Request request,
+            List<Header> headers,
+            Duration limit)
+            throws CallFailedException {
+        try {
+            final PlainAnswer answer =
+                    socket.call(
+                            new PlainRequest(
+                                    request.method(),
+                                    request.target(),
+                                    List.copyOf(headers),
+                                    request.body() == null ? null : body(request)),
+                            bounded(limit));
+            sent.answered(answer.status());
+            return answer;
+        } catch (CallFailedException ex) {
+            sent.failed(ex.why().name());
+            throw ex;
         }
     }
 

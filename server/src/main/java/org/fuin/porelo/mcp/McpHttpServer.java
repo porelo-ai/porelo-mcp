@@ -1,7 +1,6 @@
 package org.fuin.porelo.mcp;
 
 import java.io.IOException;
-import java.io.PrintStream;
 import java.io.UncheckedIOException;
 import java.net.StandardProtocolFamily;
 import java.net.UnixDomainSocketAddress;
@@ -19,6 +18,8 @@ import java.nio.file.attribute.UserPrincipal;
 import java.time.Duration;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
 import org.jspecify.annotations.Nullable;
 
@@ -38,7 +39,7 @@ public final class McpHttpServer implements AutoCloseable {
     private final Duration deadline;
     private final Duration patience;
     private final String task;
-    private final PrintStream err;
+    private final Lines err;
     private final ServerSocketChannel channel;
     private final Selector selector;
     private final java.util.concurrent.ScheduledThreadPoolExecutor closer;
@@ -73,7 +74,7 @@ public final class McpHttpServer implements AutoCloseable {
             Duration deadline,
             Duration patience,
             String task,
-            PrintStream err)
+            Lines err)
             throws IOException {
         this.socket = socket;
         this.endpoint = new McpEndpoint(token::accepts, session, streaming);
@@ -202,18 +203,20 @@ public final class McpHttpServer implements AutoCloseable {
     }
 
     private void handle(SocketChannel client) {
+        // The call's span has ended when a fault of its connection is named.
+        final AtomicReference<@Nullable String> trace = new AtomicReference<>();
         try (client) {
-            serveOne(client);
+            serveOne(client, trace::set);
         } catch (IOException ex) {
             // The client closed, broke the connection or ran out of time: its doing, not a fault.
         } catch (UncheckedIOException ex) {
             // A client that closes while its call's watch is set up arrives wrapped: its doing too.
             if (!(ex.getCause() instanceof ClosedChannelException)) {
-                failed(ex);
+                failed(ex, trace.get());
             }
         } catch (RuntimeException | Error ex) {
             // An Error too, or the thread's default handler prints its message and causes.
-            failed(ex);
+            failed(ex, trace.get());
         } finally {
             places.release();
         }
@@ -224,14 +227,14 @@ public final class McpHttpServer implements AutoCloseable {
      * and its first frame in porelo-mcp's code, else its top frame, else none. Never its message,
      * which may quote what the client sent.
      */
-    private void failed(Throwable ex) {
-        err.println(
+    private void failed(Throwable ex, @Nullable String trace) {
+        final String line =
                 "porelo-mcp: "
                         + task
                         + ": connection failed: "
                         + ex.getClass().getName()
-                        + where(ex));
-        err.flush();
+                        + where(ex);
+        err.under(trace).say(line, line);
     }
 
     /** The first frame in porelo-mcp's own code, else the top one, else nothing. */
@@ -259,7 +262,8 @@ public final class McpHttpServer implements AutoCloseable {
                 + ")";
     }
 
-    private void serveOne(SocketChannel client) throws IOException {
+    private void serveOne(SocketChannel client, Consumer<@Nullable String> began)
+            throws IOException {
         if (!peer.test(client)) {
             // Another user's process gets no answer at all, not even a refusal to learn from.
             return;
@@ -273,7 +277,8 @@ public final class McpHttpServer implements AutoCloseable {
                             timeout::end,
                             timeout::arm,
                             () -> ClientWatch.closeQuietly(client),
-                            cancellation -> ClientWatch.watching(client, cancellation));
+                            cancellation -> ClientWatch.watching(client, cancellation),
+                            began);
             client.shutdownOutput();
             if (!streamed) {
                 ClientWatch.discardArrived(client);

@@ -110,8 +110,10 @@ final class PlannerDaemon implements Daemon {
         }
         final @Nullable String named = project.get();
         if (named == null) {
+            final String why = "the task's project is not known yet";
             throw new CallFailed(
-                    Planner.Reason.NOT_SIGNED + ": the task's project is not known yet");
+                    Planner.Reason.NOT_SIGNED + ": " + why,
+                    new Planner.Unavailable(Planner.Reason.NOT_SIGNED, why, null));
         }
         final Map<String, Object> filled = new LinkedHashMap<>(parameters);
         filled.put(PROJECT, named);
@@ -161,7 +163,8 @@ final class PlannerDaemon implements Daemon {
                 target,
                 operation.body() && arguments.containsKey("body")
                         ? Json.write(arguments.get("body"))
-                        : null);
+                        : null,
+                operation.path());
     }
 
     private static String scalar(String name, @Nullable Object value) {

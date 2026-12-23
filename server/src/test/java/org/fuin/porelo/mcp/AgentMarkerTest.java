@@ -22,7 +22,9 @@ class AgentMarkerTest {
         final ByteArrayOutputStream said = new ByteArrayOutputStream();
 
         final List<Tool> tools =
-                OpenApiTools.ofDaemon(contract, new PrintStream(said, true, StandardCharsets.UTF_8))
+                OpenApiTools.ofDaemon(
+                                contract,
+                                Lines.printed(new PrintStream(said, true, StandardCharsets.UTF_8)))
                         .tools();
 
         assertThat(said.toString(StandardCharsets.UTF_8))

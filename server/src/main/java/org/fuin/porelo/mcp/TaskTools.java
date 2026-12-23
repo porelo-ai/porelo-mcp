@@ -1,7 +1,7 @@
 package org.fuin.porelo.mcp;
 
-import java.io.PrintStream;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -46,7 +46,7 @@ final class TaskTools implements Toolbox {
 
     private final PlannerGrant grant;
 
-    private final PrintStream err;
+    private final Lines err;
 
     private volatile @Nullable Loaded loaded;
 
@@ -79,7 +79,7 @@ final class TaskTools implements Toolbox {
             Planner planner,
             TaskSigner signer,
             PlannerGrant grant,
-            PrintStream err,
+            Lines err,
             Map<String, String> errors) {
         for (final Tool tool : daemonTools) {
             if (tool.name().equals(STATUS)) {
@@ -174,13 +174,23 @@ final class TaskTools implements Toolbox {
         return true;
     }
 
+    @Override
+    public Set<String> refusals() {
+        final Set<String> names = new HashSet<>(errors.keySet());
+        final Loaded known = loaded;
+        if (known != null) {
+            names.addAll(known.refusals());
+        }
+        return names;
+    }
+
     /** The planner's tools the grant allows now, asked anew. */
     private List<Tool> offered() {
         final Loaded read = load();
         final Set<String> names = ask(read);
         if (names.isEmpty()) {
             final String why = "the task's grant allows no operation of the planner";
-            failed(Planner.Reason.NOT_GRANTED + ": " + why);
+            failed(Planner.Reason.NOT_GRANTED + ": " + why, Planner.Reason.NOT_GRANTED.name());
             throw new Planner.Unavailable(Planner.Reason.NOT_GRANTED, why, null);
         }
         succeeded();
@@ -214,7 +224,7 @@ final class TaskTools implements Toolbox {
         final Granted newest = newest(turn, answer);
         final Planner.@Nullable Unavailable failure = newest.failure();
         if (failure != null) {
-            failed(failure.reason() + ": " + told(failure));
+            failed(failure.reason() + ": " + told(failure), failure.reason().name());
             throw failure;
         }
         if (newest.of() != read) {
@@ -281,15 +291,17 @@ final class TaskTools implements Toolbox {
                     new Loaded(
                             java.util.Collections.unmodifiableMap(tools),
                             description.operations(),
+                            description.refusals(),
                             new PlannerDaemon(planner, description, signer::project));
             loaded = read;
             succeeded();
             return read;
         } catch (Planner.Unavailable ex) {
-            failed(ex.reason() + ": " + ex.getMessage());
+            failed(ex.reason() + ": " + ex.getMessage(), ex.reason().name());
             throw ex;
         } catch (IllegalArgumentException ex) {
-            failed("the planner's description is refused: " + ex.getMessage());
+            final String refused = "the planner's description is refused";
+            failed(refused + ": " + ex.getMessage(), refused);
             throw ex;
         } finally {
             reading.set(false);
@@ -297,10 +309,10 @@ final class TaskTools implements Toolbox {
     }
 
     /** Names a failure once, not at every look while it lasts. */
-    private synchronized void failed(String why) {
+    private synchronized void failed(String why, String exported) {
         if (!why.equals(lastFailure)) {
-            err.println("porelo-mcp: no planner tools offered: " + why);
-            err.flush();
+            final String said = "porelo-mcp: no planner tools offered: ";
+            err.say(said + why, said + exported);
             lastFailure = why;
         }
     }
@@ -395,6 +407,7 @@ final class TaskTools implements Toolbox {
     private record Loaded(
             Map<String, Tool> tools,
             List<OpenApiTools.Operation> operations,
+            Set<String> refusals,
             PlannerDaemon daemon) {}
 
     /** What the grant allows of one reading's operations, or why that is not known. */

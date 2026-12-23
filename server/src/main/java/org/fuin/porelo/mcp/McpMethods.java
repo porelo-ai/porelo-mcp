@@ -1,6 +1,5 @@
 package org.fuin.porelo.mcp;
 
-import java.io.PrintStream;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -55,14 +54,15 @@ public record McpMethods(Set<String> never) {
      * @param err Where a contradiction is named.
      * @return The offered ones, in the description's order.
      */
-    public List<Tool> offered(List<Tool> tools, PrintStream err) {
+    public List<Tool> offered(List<Tool> tools, Lines err) {
         final List<Tool> offered = new ArrayList<>();
         for (final Tool tool : tools) {
             if (never.contains(tool.name())) {
-                err.println(
+                err.say(
                         "porelo-mcp: "
                                 + tool.name()
-                                + " is marked for agents, yet the daemon never offers it: no tool");
+                                + " is marked for agents, yet the daemon never offers it: no tool",
+                        "porelo-mcp: a tool marked for agents is in the daemon's never-set");
             } else {
                 offered.add(tool);
             }

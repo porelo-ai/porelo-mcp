@@ -3,6 +3,7 @@ package org.fuin.porelo.mcp;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.jspecify.annotations.Nullable;
 
 /** The tools a session offers and where each one's call goes. */
@@ -49,6 +50,15 @@ interface Toolbox {
     boolean changes();
 
     /**
+     * The names of the refusals its backends' descriptions name.
+     *
+     * @return The names known now.
+     */
+    default Set<String> refusals() {
+        return Set.of();
+    }
+
+    /**
      * A fixed set of tools, all calls to one backend.
      *
      * @param tools The tools, by their order.
@@ -58,6 +68,20 @@ interface Toolbox {
      * @throws IllegalArgumentException When two tools share a name.
      */
     static Toolbox of(List<Tool> tools, Daemon daemon, boolean runResults) {
+        return of(tools, daemon, runResults, Set.of());
+    }
+
+    /**
+     * A fixed set of tools, all calls to one backend, and the refusals it describes.
+     *
+     * @param tools As above.
+     * @param daemon As above.
+     * @param runResults As above.
+     * @param refusals The names of the refusals the backend's description names.
+     * @return The toolbox.
+     * @throws IllegalArgumentException When two tools share a name.
+     */
+    static Toolbox of(List<Tool> tools, Daemon daemon, boolean runResults, Set<String> refusals) {
         final Map<String, Tool> named = new LinkedHashMap<>();
         for (final Tool tool : tools) {
             if (named.put(tool.name(), tool) != null) {
@@ -89,6 +113,11 @@ interface Toolbox {
             @Override
             public boolean changes() {
                 return false;
+            }
+
+            @Override
+            public Set<String> refusals() {
+                return refusals;
             }
         };
     }

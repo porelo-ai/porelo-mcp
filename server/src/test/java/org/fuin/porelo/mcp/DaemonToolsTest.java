@@ -50,7 +50,8 @@ class DaemonToolsTest {
     private final ByteArrayOutputStream said = new ByteArrayOutputStream();
 
     private OpenApiTools.DaemonDescription read(String document) {
-        return OpenApiTools.ofDaemon(document, new PrintStream(said, true, StandardCharsets.UTF_8));
+        return OpenApiTools.ofDaemon(
+                document, Lines.printed(new PrintStream(said, true, StandardCharsets.UTF_8)));
     }
 
     private static String document(String stopsMarker) {

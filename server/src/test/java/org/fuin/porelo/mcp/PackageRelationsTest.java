@@ -42,6 +42,7 @@ class PackageRelationsTest {
                     "porelo-contracts-base", "org.fuin.porelo.contracts.base",
                     "porelo-contracts-http", "org.fuin.porelo.contracts.http",
                     "porelo-planner-client", "org.fuin.porelo.planner.client",
+                    "porelo-telemetry", "org.fuin.porelo.telemetry",
                     "porelo-wire", "org.fuin.porelo.wire");
 
     @Test
