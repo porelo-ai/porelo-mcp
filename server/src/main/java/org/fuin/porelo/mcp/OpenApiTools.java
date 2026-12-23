@@ -31,7 +31,8 @@ final class OpenApiTools {
     private static final String DESCRIPTION = "getDescription";
 
     /** What porelo-mcp calls itself; SignFor would sign any request for whoever may call it. */
-    private static final Set<String> OWN = Set.of(INFO, DESCRIPTION, TaskSigner.NAME);
+    private static final Set<String> OWN =
+            Set.of(INFO, DESCRIPTION, TaskSigner.NAME, PlannerGrant.NAME);
 
     private static final String EVENTS = "text/event-stream";
 
@@ -147,7 +148,8 @@ final class OpenApiTools {
                                 operation.pathArguments(),
                                 operation.queryArguments(),
                                 operation.body(),
-                                required));
+                                required,
+                                operation.access()));
             }
             return new Description(kept, routed);
         }
@@ -156,7 +158,8 @@ final class OpenApiTools {
     /**
      * The routing information of one offered operation, with the arguments its description
      * requires: every path parameter, each query parameter marked required, and the body when its
-     * requestBody is required.
+     * requestBody is required. {@code access} is the planner's own word for whether it reads or
+     * writes.
      */
     record Operation(
             String id,
@@ -165,7 +168,8 @@ final class OpenApiTools {
             List<String> pathArguments,
             List<String> queryArguments,
             boolean body,
-            List<String> requiredArguments) {
+            List<String> requiredArguments,
+            String access) {
         Operation {
             pathArguments = List.copyOf(pathArguments);
             queryArguments = List.copyOf(queryArguments);
@@ -479,7 +483,8 @@ final class OpenApiTools {
                         paths,
                         queries,
                         bodySchema != null,
-                        required));
+                        required,
+                        access(id, operation)));
         final List<String> words = new ArrayList<>();
         words.add("Group: " + group(id, operation) + ".");
         for (final String field : List.of("summary", "description")) {
@@ -493,6 +498,15 @@ final class OpenApiTools {
                 String.join("\n\n", words),
                 new Schema(false).root(input),
                 output(operation, new Schema(false)));
+    }
+
+    /** Whether an offered operation reads or writes, which a grant may be limited by. */
+    private static String access(String id, Map<String, Object> operation) {
+        if (operation.get("x-mcp-access") instanceof String access
+                && (access.equals("read") || access.equals("write"))) {
+            return access;
+        }
+        throw new IllegalArgumentException("Invalid x-mcp-access for " + id);
     }
 
     /** The one tag of an offered operation, in the planner's own word; MCP has no group. */

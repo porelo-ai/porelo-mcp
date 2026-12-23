@@ -158,6 +158,7 @@ final class ServeCommand {
                 daemon,
                 PlannerClient.of(environment, limits, signer),
                 signer,
+                new PlannerGrant(daemon::ask),
                 err,
                 description.errors());
     }

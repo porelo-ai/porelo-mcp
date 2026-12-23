@@ -70,7 +70,9 @@ public interface Planner {
         /** The planner answered its description with a status other than 200. */
         NO_DESCRIPTION,
         /** The daemon did not sign a task's request, or its signature or principal is refused. */
-        NOT_SIGNED
+        NOT_SIGNED,
+        /** The daemon does not say what the task's grant allows, or it allows nothing. */
+        NOT_GRANTED
     }
 
     /** A call that reached no answer of the planner's. */

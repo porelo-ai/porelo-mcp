@@ -127,11 +127,12 @@ class DaemonToolsTest {
     // Harm: an agent that can have any request signed as its task, or that gets porelo-mcp's own
     // calls, by one wrong marker.
     @ParameterizedTest
-    @ValueSource(strings = {"SignFor", "Info", "getDescription"})
+    @ValueSource(strings = {"SignFor", "ToolsGranted", "Info", "getDescription"})
     void poreloMcpsOwnCallsAreNeverToolsWhateverTheirMarkerSays(String own) {
         String document = document(",\"x-mcp\":true").replace("\"false its own\"", "true");
-        if (own.equals("SignFor")) {
-            document = document.replace("\"operationId\":\"Stop\"", "\"operationId\":\"SignFor\"");
+        if (StandInDaemon.OF_THE_PLANNER.contains(own)) {
+            document =
+                    document.replace("\"operationId\":\"Stop\"", "\"operationId\":\"" + own + "\"");
         }
 
         assertThat(read(document).tools())

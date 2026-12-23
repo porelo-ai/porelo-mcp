@@ -258,7 +258,7 @@ holds the sockets' checks and the task form below. It reads no file of the plann
   object schema when it may be either.
 - A description is refused whole when a schema's own `$defs` holds the name a reached component takes, when an
   `x-mcp: false <reason>` carries a reason that is empty, not its stripped form or longer than 200 characters, or when
-  an operation marked `x-mcp: true` has not exactly one tag.
+  an operation marked `x-mcp: true` has not exactly one tag or no `x-mcp-access` of `read` or `write`.
 - A call fills the path, each argument percent-encoded as one segment (an empty one, `.` and `..` are refused), adds the
   query in the declared order and sends `body` as JSON on the planner's socket as above. An argument that cannot be
   sent, or one the description requires and the call leaves out (a path parameter, a query parameter marked required,
@@ -314,6 +314,19 @@ holds the sockets' checks and the task form below. It reads no file of the plann
 - **The project.** Only the planner's operations marked `x-mcp: true` that take a `project` path parameter are tools.
   `project` is left out of each tool's input, a call naming it is refused as `InvalidArgument`, and every call's path
   names the project of the principal, so a task never names another project.
+- **What the task's grant allows.** Of these operations a task is offered only those its grant allows. `porelo-mcp`
+  asks the task's daemon socket with `ToolsGranted` for the service `planner`, each operation with its name, the kind
+  `tool` and its `x-mcp-access`, and offers what is answered of those it asked for. It reads no pattern and compares no
+  access itself.
+  - It asks at each `tools/list`, and at a first call without one, for at most 30 seconds. It does not ask before each
+    call: the planner asks `porelod` for every call, and only that check counts. A grant narrowed since the last list
+    is the planner's `403 OperationNotGranted` for that call.
+  - A call of an operation the grant does not allow is the tool error `OperationNotGranted` with
+    `{"operation": <name>}`, before anything is signed or sent for it; the granted tools stay offered.
+  - Where the socket has no `ToolsGranted`, refuses it or grants nothing, no planner tool is offered and the status
+    tool says `NOT_GRANTED`; a grant known before is dropped when the question fails.
+  - `ToolsGranted` is never a tool. `porelo-mcp` offers no resource and no prompt and asks for no sampling, so a grant
+    for those changes nothing here.
 - **When the planner runs.** Its description is read at the first `tools/list`, or the first call of a name that is no
   daemon tool, and again at each while it could not be read, so a planner started after the task is offered. A call
   that finds the planner no longer running drops what was read, so its tools are absent again until it runs. While

@@ -38,6 +38,9 @@ class TaskPlannerTest {
 
     private StandInPlanner planner;
 
+    /** The daemon of the session opened last. */
+    private StandInDaemon daemon;
+
     private final List<AutoCloseable> closing = new ArrayList<>();
 
     private final ByteArrayOutputStream errors = new ByteArrayOutputStream();
@@ -240,7 +243,7 @@ class TaskPlannerTest {
                                         Map.of("story", "story-a", "project", "other"))));
 
         assertThat(tools)
-                .as("the daemon's tools and the planner's 45")
+                .as("the daemon's tools and the planner's 49")
                 .anyMatch(tool -> tool.get("name").equals("getStory"))
                 .anyMatch(tool -> tool.get("name").equals("Start"));
         java.util.Set<String> daemons =
@@ -250,8 +253,8 @@ class TaskPlannerTest {
         List<Map<?, ?>> planned =
                 tools.stream().filter(tool -> !daemons.contains(tool.get("name"))).toList();
         assertThat(planned)
-                .as("the planner's 45 operations whose path names a project")
-                .hasSize(45)
+                .as("the planner's 49 operations whose path names a project")
+                .hasSize(49)
                 .noneMatch(tool -> tool.get("name").equals("listPlans"));
         assertThat(planned)
                 .as("no planner tool's arguments name a project")
@@ -736,6 +739,8 @@ class TaskPlannerTest {
                                         "Start",
                                         "x-mcp",
                                         true,
+                                        "x-mcp-access",
+                                        "write",
                                         "tags",
                                         List.of("plan"),
                                         "parameters",
@@ -764,6 +769,361 @@ class TaskPlannerTest {
         assertThat(errors.toString(StandardCharsets.UTF_8))
                 .as("names the clash")
                 .contains("Start is named as a daemon method");
+    }
+
+    // Harm: a task offered a planner operation its start never granted, or one of them signed for
+    // and sent.
+    @Test
+    void onlyTheGrantedOperationIsListedAndAnotherIsRefusedByNameBeforeItIsSigned()
+            throws Exception {
+        McpSession session = granted(StandInDaemon.granting("getStory"::equals));
+
+        List<String> names = plannerTools(session);
+        int signed = signatures();
+        Map<?, ?> refused = result(session.handle(call(1, "listStories", Map.of())));
+
+        assertThat(names).as("what the grant allows, alone").containsExactly("getStory");
+        assertThat(refused.get("isError")).as("a tool error: %s", refused).isEqualTo(true);
+        assertThat(content(refused))
+                .as("the planner's own name for it, and the operation")
+                .containsEntry("error", "OperationNotGranted")
+                .containsEntry("parameters", Map.of("operation", "listStories"));
+        assertThat(signatures()).as("nothing signed for it").isEqualTo(signed);
+        assertThat(planner.seen)
+                .as("nothing sent for it")
+                .noneMatch(seen -> seen.contains("/stories"));
+        assertThat(plannerTools(session))
+                .as("the granted tool stays offered")
+                .containsExactly("getStory");
+    }
+
+    // Harm: an agent that calls without listing first passes the grant by.
+    @Test
+    void aFirstCallWithoutAListAsksForTheGrantAndHoldsToIt() throws Exception {
+        McpSession session = granted(StandInDaemon.granting("getStory"::equals));
+
+        Map<?, ?> refused = result(session.handle(call(1, "listStories", Map.of())));
+        Map<?, ?> answered =
+                result(session.handle(call(2, "getStory", Map.of("story", "story-a"))));
+
+        assertThat(content(refused)).as("refused").containsEntry("error", "OperationNotGranted");
+        assertThat(answered.get("isError")).as("answered: %s", answered).isEqualTo(false);
+        assertThat(questions()).as("asked once for both calls").hasSize(1);
+    }
+
+    // Harm: a grant that only reads taken for one that writes, since the daemon was not told what
+    // each operation does.
+    @Test
+    @SuppressWarnings("unchecked")
+    void theDaemonIsAskedForEachOperationWithItsKindAndAccess() throws Exception {
+        plannerTools(granted(StandInDaemon.granting(name -> true)));
+
+        Map<String, Object> question = questions().getFirst();
+        assertThat(question).as("asked for the planner").containsEntry("service", "planner");
+        assertThat((List<Object>) question.get("operations"))
+                .as("each operation below a project, with its access")
+                .hasSize(49)
+                .contains(
+                        Map.of("name", "getStory", "kind", "tool", "access", "read"),
+                        Map.of("name", "setStoryText", "kind", "tool", "access", "write"));
+    }
+
+    // Harm: a grant narrowed after the list turned into something else than the planner's own
+    // refusal, or taking the tools still granted away.
+    @Test
+    void aGrantNarrowedAfterTheListIsThePlannersRefusalAndTheOthersStayOffered() throws Exception {
+        McpSession session = granted(StandInDaemon.granting(name -> true));
+        plannerTools(session);
+        planner.status = 403;
+        planner.body = "{\"title\":\"OperationNotGranted\",\"status\":403}";
+
+        Map<?, ?> refused = result(session.handle(call(1, "listStories", Map.of())));
+
+        assertThat(planner.seen)
+                .as("the planner judged it")
+                .anyMatch(seen -> seen.startsWith("tasks GET /projects/walk357/stories "));
+        assertThat(refused.get("isError")).as("a tool error").isEqualTo(true);
+        assertThat(content(refused))
+                .as("the planner's refusal")
+                .containsEntry("error", "OperationNotGranted");
+        assertThat(plannerTools(session)).as("still offered").contains("getStory");
+    }
+
+    // Harm: a task offered every operation of the planner where nobody said it may have any.
+    @ParameterizedTest
+    @ValueSource(strings = {"absent", "refused", "nothing", "no list"})
+    void withoutAGrantNoPlannerToolIsOfferedAndTheStatusToolSaysWhy(String how) throws Exception {
+        StandInDaemon.Method grant =
+                switch (how) {
+                    case "refused" ->
+                            (parameters, replies) -> {
+                                throw new CallFailed(
+                                        "ServiceNotSigned", Map.of("service", "planner"));
+                            };
+                    case "no list" -> (parameters, replies) -> replies.last(Map.of());
+                    default -> StandInDaemon.granting(name -> false);
+                };
+        McpSession session =
+                session(
+                        how.equals("absent")
+                                ? StandInDaemon.signingWithoutTheGrant()
+                                : StandInDaemon.signing(),
+                        Map.of("SignFor", keys.signFor(), PlannerGrant.NAME, grant),
+                        this::sockets,
+                        "porelo-walk357_coord",
+                        LimitFactors.DEFAULT);
+
+        List<String> names = plannerTools(session);
+        Map<String, Object> status =
+                content(result(session.handle(call(1, TaskTools.STATUS, Map.of()))));
+        String called = session.handle(call(2, "getStory", Map.of("story", "story-a")));
+
+        assertThat(names).as("the status tool alone").containsExactly(TaskTools.STATUS);
+        assertThat(status)
+                .as("why")
+                .containsEntry("offered", false)
+                .containsEntry("reason", "NOT_GRANTED");
+        switch (how) {
+            case "absent" -> assertThat(status).containsEntry("refusal", "MethodNotFound");
+            case "refused" ->
+                    assertThat(status)
+                            .containsEntry("refusal", "ServiceNotSigned")
+                            .containsEntry("parameters", Map.of("service", "planner"));
+            default -> assertThat(status).doesNotContainKey("refusal");
+        }
+        assertThat(called)
+                .as("a call is refused by name")
+                .contains(how.equals("nothing") ? "OperationNotGranted" : "NOT_GRANTED");
+        assertThat(planner.seen)
+                .as("no call reaches the planner")
+                .noneMatch(seen -> seen.contains("/projects/"));
+    }
+
+    // Harm: a task held to the grant it had at its first list, although the person widened it, or
+    // keeping one the daemon no longer confirms.
+    @Test
+    void eachListAsksAnewAndAQuestionThatFailsDropsTheGrantKnown() throws Exception {
+        java.util.concurrent.atomic.AtomicReference<java.util.Set<String>> allowed =
+                new java.util.concurrent.atomic.AtomicReference<>(java.util.Set.of("getStory"));
+        McpSession session =
+                granted(
+                        (parameters, replies) -> {
+                            java.util.Set<String> now = allowed.get();
+                            if (now.isEmpty()) {
+                                throw new CallFailed("TaskUncertified", Map.of());
+                            }
+                            StandInDaemon.granting(now::contains).call(parameters, replies);
+                        });
+
+        List<String> before = plannerTools(session);
+        allowed.set(java.util.Set.of("getStory", "listStories"));
+        List<String> widened = plannerTools(session);
+        allowed.set(java.util.Set.of());
+        List<String> dropped = plannerTools(session);
+        Map<?, ?> error = error(session.handle(call(1, "getStory", Map.of("story", "story-a"))));
+
+        assertThat(before).containsExactly("getStory");
+        assertThat(widened).containsExactlyInAnyOrder("getStory", "listStories");
+        assertThat(dropped).containsExactly(TaskTools.STATUS);
+        assertThat((String) error.get("message"))
+                .as("the call asks again and is refused with the daemon's word")
+                .contains("NOT_GRANTED")
+                .contains("TaskUncertified");
+    }
+
+    // Harm: an operation offered because a faulty daemon named it, although nobody asked for it.
+    @Test
+    void aNameAnsweredButNotAskedAndAnotherKindAreNotOffered() throws Exception {
+        McpSession session =
+                granted(
+                        (parameters, replies) ->
+                                replies.last(
+                                        Map.of(
+                                                "granted",
+                                                List.of(
+                                                        Map.of("name", "getStory", "kind", "tool"),
+                                                        Map.of(
+                                                                "name",
+                                                                "listStories",
+                                                                "kind",
+                                                                "prompt"),
+                                                        Map.of(
+                                                                "name", "endPlan", "kind",
+                                                                "tool")))));
+
+        assertThat(plannerTools(session)).as("what was asked").containsExactly("getStory");
+        assertThat(error(session.handle(call(1, "endPlan", Map.of()))).get("message"))
+                .as("still no tool")
+                .isEqualTo("No tool 'endPlan'");
+    }
+
+    // Harm: a slow answer to an older question giving back a grant a newer answer took away.
+    @Test
+    @org.junit.jupiter.api.Timeout(30)
+    void anOlderAnswerNeverReplacesANewerOne() throws Exception {
+        java.util.concurrent.atomic.AtomicInteger asked =
+                new java.util.concurrent.atomic.AtomicInteger();
+        java.util.concurrent.CountDownLatch arrived = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+        McpSession session =
+                granted(
+                        (parameters, replies) -> {
+                            if (asked.incrementAndGet() == 2) {
+                                arrived.countDown();
+                                try {
+                                    release.await();
+                                } catch (InterruptedException ex) {
+                                    Thread.currentThread().interrupt();
+                                }
+                                StandInDaemon.granting(name -> true).call(parameters, replies);
+                            } else {
+                                StandInDaemon.granting("getStory"::equals)
+                                        .call(parameters, replies);
+                            }
+                        });
+        plannerTools(session);
+        java.util.concurrent.atomic.AtomicReference<String> late =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        Thread slow = Thread.ofVirtual().start(() -> late.set(Json.write(tools(session))));
+        arrived.await();
+        plannerTools(session);
+        release.countDown();
+        slow.join();
+
+        assertThat(late.get())
+                .as("the slow list holds what the newer answer grants")
+                .contains("\"name\":\"getStory\"")
+                .doesNotContain("\"name\":\"listStories\"");
+        assertThat(content(result(session.handle(call(1, "listStories", Map.of())))))
+                .as("the newer answer holds")
+                .containsEntry("error", "OperationNotGranted");
+    }
+
+    // Harm: a write the client took back carried out all the same, since its cancel came while the
+    // grant was asked.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    @org.junit.jupiter.api.Timeout(30)
+    void aCallCancelledWhileTheGrantIsAskedIsNeverSent(boolean streamed) throws Exception {
+        Cancellation cancellation = new Cancellation();
+        TaskTools tools =
+                toolbox(
+                        StandInDaemon.signing(),
+                        Map.of(
+                                "SignFor",
+                                keys.signFor(),
+                                PlannerGrant.NAME,
+                                (parameters, replies) -> {
+                                    cancellation.cancel();
+                                    StandInDaemon.granting(name -> true).call(parameters, replies);
+                                }),
+                        this::sockets,
+                        "porelo-walk357_coord",
+                        LimitFactors.DEFAULT);
+        Tool tool = java.util.Objects.requireNonNull(tools.tool("setStoryText"));
+        Map<String, Object> arguments = Map.of("story", "story-a", "body", Map.of());
+
+        org.assertj.core.api.Assertions.assertThatThrownBy(
+                        () -> {
+                            if (streamed) {
+                                tools.daemon(tool).stream(
+                                        tool.method(), arguments, reply -> {}, cancellation);
+                            } else {
+                                tools.daemon(tool).call(tool.method(), arguments, cancellation);
+                            }
+                        })
+                .as("ended by the cancel")
+                .isInstanceOf(CallFailed.class);
+
+        assertThat(planner.seen)
+                .as("the write never reaches the planner")
+                .noneMatch(seen -> seen.contains("/projects/"));
+    }
+
+    // Harm: a call signed and sent on an answer that a newer one took back while it waited.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    @org.junit.jupiter.api.Timeout(30)
+    void aFirstCallWhoseAnswerWasOvertakenHoldsToTheNewerOne(boolean newerFails) throws Exception {
+        java.util.concurrent.atomic.AtomicInteger asked =
+                new java.util.concurrent.atomic.AtomicInteger();
+        java.util.concurrent.CountDownLatch arrived = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+        McpSession session =
+                granted(
+                        (parameters, replies) -> {
+                            if (asked.incrementAndGet() == 1) {
+                                arrived.countDown();
+                                try {
+                                    release.await();
+                                } catch (InterruptedException ex) {
+                                    Thread.currentThread().interrupt();
+                                }
+                                StandInDaemon.granting(name -> true).call(parameters, replies);
+                            } else if (newerFails) {
+                                throw new CallFailed("TaskUncertified", Map.of());
+                            } else {
+                                StandInDaemon.granting("getStory"::equals)
+                                        .call(parameters, replies);
+                            }
+                        });
+        java.util.concurrent.atomic.AtomicReference<String> answer =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        Thread slow =
+                Thread.ofVirtual()
+                        .start(() -> answer.set(session.handle(call(1, "listStories", Map.of()))));
+        arrived.await();
+        plannerTools(session);
+        release.countDown();
+        slow.join();
+
+        assertThat(answer.get())
+                .as("refused as the newer answer says")
+                .contains(newerFails ? "NOT_GRANTED" : "OperationNotGranted");
+        assertThat(planner.seen)
+                .as("nothing sent for it")
+                .noneMatch(seen -> seen.contains("/projects/"));
+    }
+
+    // Harm: an agent in a task told a path of the person's machine by a daemon's faulty answer.
+    @Test
+    void anAnswerThatCannotBeReadTellsTheAgentNoPath() throws Exception {
+        McpSession session = granted((parameters, replies) -> replies.text("no JSON"));
+
+        String called = session.handle(call(1, "getStory", Map.of("story", "story-a")));
+        String listed = Json.write(tools(session));
+
+        assertThat(called).as("named").contains("NOT_GRANTED");
+        assertThat(called + listed)
+                .as("no path of the daemon's socket")
+                .doesNotContain(directory.toString());
+        assertThat(errors.toString(StandardCharsets.UTF_8))
+                .as("standard error, which the person reads, names the socket")
+                .contains(daemon.socket().toString());
+    }
+
+    /** The tools listed that are not the daemon's. */
+    private List<String> plannerTools(McpSession session) throws Exception {
+        java.util.Set<String> daemons =
+                StandInDaemon.read(StandInDaemon.signing()).tools().stream()
+                        .map(Tool::name)
+                        .collect(java.util.stream.Collectors.toSet());
+        return tools(session).stream()
+                .map(tool -> (String) tool.get("name"))
+                .filter(name -> !daemons.contains(name))
+                .toList();
+    }
+
+    private int signatures() {
+        return (int)
+                daemon.calls.stream().filter(call -> call.getKey().equals(TaskSigner.NAME)).count();
+    }
+
+    private List<Map<String, Object>> questions() {
+        return daemon.calls.stream()
+                .filter(call -> call.getKey().equals(PlannerGrant.NAME))
+                .map(Map.Entry::getValue)
+                .toList();
     }
 
     // Harm: every tool list held for as long as the planner's socket does not answer.
@@ -820,28 +1180,50 @@ class TaskPlannerTest {
             String task,
             LimitFactors limits)
             throws Exception {
+        Map<String, StandInDaemon.Method> answered = new java.util.HashMap<>(methods);
+        answered.putIfAbsent(PlannerGrant.NAME, StandInDaemon.granting(name -> true));
+        return session(StandInDaemon.signing(), answered, address, task, limits);
+    }
+
+    /** A task whose grant is what the given method answers. */
+    private McpSession granted(StandInDaemon.Method grant) throws Exception {
+        return session(Map.of("SignFor", keys.signFor(), PlannerGrant.NAME, grant));
+    }
+
+    private McpSession session(
+            String document,
+            Map<String, StandInDaemon.Method> methods,
+            Supplier<PlannerSockets> address,
+            String task,
+            LimitFactors limits)
+            throws Exception {
+        return new McpSession(toolbox(document, methods, address, task, limits), "test");
+    }
+
+    private TaskTools toolbox(
+            String document,
+            Map<String, StandInDaemon.Method> methods,
+            Supplier<PlannerSockets> address,
+            String task,
+            LimitFactors limits)
+            throws Exception {
         Path at = Files.createTempDirectory(directory, "d");
-        StandInDaemon daemon = new StandInDaemon(at, StandInDaemon.signing(), methods);
+        daemon = new StandInDaemon(at, document, methods);
         closing.add(daemon);
         SocketDaemon socket = new SocketDaemon(daemon.socket());
         OpenApiTools.DaemonDescription described =
                 socket.describe(new PrintStream(errors, true, StandardCharsets.UTF_8));
         TaskSigner signer = new TaskSigner(socket, task);
         PrintStream err = new PrintStream(errors, true, StandardCharsets.UTF_8);
-        return new McpSession(
-                new TaskTools(
-                        described.tools(),
-                        socket,
-                        new PlannerClient(
-                                address,
-                                PlannerClient.Connector.CLIENT,
-                                limits,
-                                Clock.systemUTC(),
-                                signer),
-                        signer,
-                        err,
-                        described.errors()),
-                "test");
+        return new TaskTools(
+                described.tools(),
+                socket,
+                new PlannerClient(
+                        address, PlannerClient.Connector.CLIENT, limits, Clock.systemUTC(), signer),
+                signer,
+                new PlannerGrant(socket::ask),
+                err,
+                described.errors());
     }
 
     static String call(int id, String tool, Map<String, Object> arguments) {

@@ -92,6 +92,9 @@ an RPM package of its own.
 - **It never holds a task's key.** A task's planner request is signed by `porelod`'s `SignFor`, for the service
   `planner`, on the task's own daemon socket, whose presence alone looks for the planner's tools there; the project in
   each call is the principal's, never the agent's.
+- **A task is offered only the planner's operations its grant allows**, as `porelod`'s `ToolsGranted` answers on the
+  task's own daemon socket at each tool list; any other is refused by name before it is signed. `porelo-mcp` judges no
+  grant itself, and the planner's check of each call alone counts.
 - **No secret value ever leaves through it.** The contract gives none, and a tool that would carry one is a fault of the
   contract, raised with porelo.
 - **It never listens on TCP.** For a task it serves MCP over HTTP on a Unix socket of mode `0600`, with a bearer token

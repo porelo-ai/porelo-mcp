@@ -5,6 +5,8 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.function.Consumer;
 import org.fuin.porelo.contracts.base.Json;
 import org.jspecify.annotations.Nullable;
 
@@ -14,14 +16,19 @@ import org.jspecify.annotations.Nullable;
  * the first look at the tools and again while it could not be read, so a planner started after the
  * task is offered; until then its tools are absent and the daemon's keep working. A planner found
  * gone by a call is read anew at the next look, so its tools are absent again while it does not
- * run. One read runs at a time, outside any lock: a look that comes while it runs is told so at
- * once and never waits on a listener that does not answer. While the planner's tools are absent,
- * one tool of porelo-mcp's own, {@link #STATUS}, says why.
+ * run. Of its operations only those the task's grant allows are offered, asked of the daemon at
+ * each look at the list; the planner's own check of each call is the one that counts. One read runs
+ * at a time, outside any lock: a look that comes while it runs is told so at once and never waits
+ * on a listener that does not answer. While the planner's tools are absent, one tool of
+ * porelo-mcp's own, {@link #STATUS}, says why.
  */
 final class TaskTools implements Toolbox {
 
     /** The one tool not generated from a contract: why the planner's tools are not offered. */
     static final String STATUS = "plannerStatus";
+
+    /** The refusal of a call the grant does not allow, as the planner itself names it. */
+    private static final String NOT_GRANTED = "OperationNotGranted";
 
     /** porelod's own words for each of its errors, by the error's name. */
     private final Map<String, String> errors;
@@ -37,6 +44,8 @@ final class TaskTools implements Toolbox {
 
     private final TaskSigner signer;
 
+    private final PlannerGrant grant;
+
     private final PrintStream err;
 
     private volatile @Nullable Loaded loaded;
@@ -46,6 +55,13 @@ final class TaskTools implements Toolbox {
 
     private @Nullable String lastFailure;
 
+    private volatile @Nullable Granted granted;
+
+    /** The turn of the last question for the grant, and of the last one whose answer was kept. */
+    private long asked;
+
+    private long kept;
+
     /**
      * The tools of a task.
      *
@@ -53,6 +69,7 @@ final class TaskTools implements Toolbox {
      * @param daemon The task's daemon socket.
      * @param planner The planner, its requests signed by {@code signer}.
      * @param signer The task's signer, which learns the task's project.
+     * @param grant What of the planner the task may call.
      * @param err Where a planner that cannot be offered is named.
      * @param errors porelod's own words for each of its errors, by the error's name.
      */
@@ -61,6 +78,7 @@ final class TaskTools implements Toolbox {
             Daemon daemon,
             Planner planner,
             TaskSigner signer,
+            PlannerGrant grant,
             PrintStream err,
             Map<String, String> errors) {
         for (final Tool tool : daemonTools) {
@@ -75,6 +93,7 @@ final class TaskTools implements Toolbox {
         this.daemon = daemon;
         this.planner = new Forgetting(planner);
         this.signer = signer;
+        this.grant = grant;
         this.err = err;
         this.errors = Map.copyOf(errors);
     }
@@ -83,9 +102,9 @@ final class TaskTools implements Toolbox {
     public List<Tool> tools() {
         final List<Tool> tools = new ArrayList<>(daemonTools.values());
         try {
-            tools.addAll(load().tools().values());
+            tools.addAll(offered());
         } catch (Planner.Unavailable | IllegalArgumentException ex) {
-            // Named by load on standard error; the agent learns it from the status tool.
+            // Named on standard error already; the agent learns it from the status tool.
             tools.add(statusTool(why(ex)));
         }
         return List.copyOf(tools);
@@ -120,7 +139,7 @@ final class TaskTools implements Toolbox {
             // Read again at each call, so a planner started meanwhile is offered at once.
             return (method, parameters) -> {
                 try {
-                    load();
+                    offered();
                     return Map.of("offered", true);
                 } catch (Planner.Unavailable | IllegalArgumentException ex) {
                     return why(ex);
@@ -129,15 +148,19 @@ final class TaskTools implements Toolbox {
         }
         final Loaded known = loaded;
         if (known != null && known.tools().get(tool.name()) == tool) {
-            return known.daemon();
+            return new Granting(known);
         }
         // A planner tool of a reading that was dropped since: its call is read anew.
-        return (method, parameters) -> {
-            final Tool again = tool(tool.name());
-            if (again == null) {
-                throw new CallFailed("the planner no longer offers " + tool.name());
+        return new Cancellable() {
+            @Override
+            public Map<String, Object> call(
+                    String method, Map<String, Object> parameters, Cancellation cancellation) {
+                final Tool again = tool(tool.name());
+                if (again == null) {
+                    throw new CallFailed("the planner no longer offers " + tool.name());
+                }
+                return daemon(again).call(method, parameters, cancellation);
             }
-            return daemon(again).call(method, parameters);
         };
     }
 
@@ -151,7 +174,79 @@ final class TaskTools implements Toolbox {
         return true;
     }
 
-    /** The planner's tools, read once they can be, by one look at a time. */
+    /** The planner's tools the grant allows now, asked anew. */
+    private List<Tool> offered() {
+        final Loaded read = load();
+        final Set<String> names = ask(read);
+        if (names.isEmpty()) {
+            final String why = "the task's grant allows no operation of the planner";
+            failed(Planner.Reason.NOT_GRANTED + ": " + why);
+            throw new Planner.Unavailable(Planner.Reason.NOT_GRANTED, why, null);
+        }
+        succeeded();
+        return read.tools().values().stream().filter(tool -> names.contains(tool.name())).toList();
+    }
+
+    /** The names the grant allows, as last answered for this reading, else asked now. */
+    private Set<String> known(Loaded read) {
+        final Granted known = granted;
+        try {
+            return known != null && known.of() == read && known.failure() == null
+                    ? known.names()
+                    : ask(read);
+        } catch (Planner.Unavailable ex) {
+            throw new CallFailed(ex.reason() + ": " + ex.getMessage(), ex);
+        }
+    }
+
+    /** Asks for the grant; a question that fails drops the grant known. */
+    private Set<String> ask(Loaded read) {
+        final long turn;
+        synchronized (this) {
+            turn = ++asked;
+        }
+        Granted answer;
+        try {
+            answer = new Granted(read, grant.of(read.operations()), null);
+        } catch (Planner.Unavailable ex) {
+            answer = new Granted(read, Set.of(), ex);
+        }
+        final Granted newest = newest(turn, answer);
+        final Planner.@Nullable Unavailable failure = newest.failure();
+        if (failure != null) {
+            failed(failure.reason() + ": " + told(failure));
+            throw failure;
+        }
+        if (newest.of() != read) {
+            throw new Planner.Unavailable(
+                    Planner.Reason.READING, "the planner's description was read anew", null);
+        }
+        return newest.names();
+    }
+
+    /** Keeps an answer unless a later question was answered first, and gives the one kept. */
+    private synchronized Granted newest(long turn, Granted answer) {
+        final Granted known = granted;
+        if (known != null && turn < kept) {
+            return known;
+        }
+        kept = turn;
+        granted = answer;
+        return answer;
+    }
+
+    /** A failure as standard error names it, with what broke underneath. */
+    private static String told(Planner.Unavailable failure) {
+        return failure.getCause() instanceof CallFailed broken && broken.refusal() == null
+                ? failure.getMessage() + ": " + broken.getMessage()
+                : String.valueOf(failure.getMessage());
+    }
+
+    private synchronized void succeeded() {
+        lastFailure = null;
+    }
+
+    /** The planner's operations, read once they can be, by one look at a time. */
     private Loaded load() {
         final Loaded known = loaded;
         if (known != null) {
@@ -185,11 +280,10 @@ final class TaskTools implements Toolbox {
             final Loaded read =
                     new Loaded(
                             java.util.Collections.unmodifiableMap(tools),
+                            description.operations(),
                             new PlannerDaemon(planner, description, signer::project));
             loaded = read;
-            synchronized (this) {
-                lastFailure = null;
-            }
+            succeeded();
             return read;
         } catch (Planner.Unavailable ex) {
             failed(ex.reason() + ": " + ex.getMessage());
@@ -245,8 +339,8 @@ final class TaskTools implements Toolbox {
         final StringBuilder said =
                 new StringBuilder(
                         "Why the planner's tools of this machine are not offered to this task. Call it to"
-                                + " read again: once the planner can be reached, its tools are"
-                                + " offered and this tool is gone.");
+                                + " read again: once they can be offered, they are listed"
+                                + " and this tool is gone.");
         if (!why.isEmpty()) {
             said.append("\n\nNow: ")
                     .append(why.get("reason"))
@@ -292,10 +386,66 @@ final class TaskTools implements Toolbox {
                             + " the call";
             case NO_DESCRIPTION -> "the planner did not answer its description";
             case NOT_SIGNED -> "porelod did not sign the task's request for the planner";
+            case NOT_GRANTED ->
+                    "the task's grant allows no operation of the planner, or porelod does not say"
+                            + " what it allows";
         };
     }
 
-    private record Loaded(Map<String, Tool> tools, PlannerDaemon daemon) {}
+    private record Loaded(
+            Map<String, Tool> tools,
+            List<OpenApiTools.Operation> operations,
+            PlannerDaemon daemon) {}
+
+    /** What the grant allows of one reading's operations, or why that is not known. */
+    private record Granted(Loaded of, Set<String> names, Planner.@Nullable Unavailable failure) {}
+
+    /** A backend that answers once and hears of a cancel whichever way it is called. */
+    private interface Cancellable extends Daemon {
+
+        @Override
+        Map<String, Object> call(
+                String method, Map<String, Object> parameters, Cancellation cancellation);
+
+        @Override
+        default Map<String, Object> call(String method, Map<String, Object> parameters) {
+            return call(method, parameters, new Cancellation());
+        }
+
+        @Override
+        default Map<String, Object> stream(
+                String method,
+                Map<String, Object> parameters,
+                Consumer<Map<String, Object>> each,
+                Cancellation cancellation) {
+            final Map<String, Object> reply = call(method, parameters, cancellation);
+            each.accept(reply);
+            return reply;
+        }
+    }
+
+    /** The planner, an operation the grant does not allow refused before it is signed. */
+    private final class Granting implements Cancellable {
+
+        private final Loaded read;
+
+        Granting(Loaded read) {
+            this.read = read;
+        }
+
+        @Override
+        public Map<String, Object> call(
+                String method, Map<String, Object> parameters, Cancellation cancellation) {
+            if (!known(read).contains(method)) {
+                throw new CallFailed(NOT_GRANTED, Map.of("operation", method));
+            }
+            if (cancellation.cancelled()) {
+                // The question may have taken long; what was cancelled meanwhile is never sent.
+                throw new CallFailed("the call was cancelled before it was sent");
+            }
+            return read.daemon().call(method, parameters, cancellation);
+        }
+    }
 
     /** The planner, its reading dropped when a call finds it no longer running. */
     private final class Forgetting implements Planner {

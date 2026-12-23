@@ -66,9 +66,12 @@ final class StandInDaemon implements AutoCloseable {
         }
     }
 
+    /** The calls a socket has only where a task may reach the planner. */
+    static final Set<String> OF_THE_PLANNER = Set.of(TaskSigner.NAME, PlannerGrant.NAME);
+
     /** The daemon's document on a socket that signs for no service, the person's own among them. */
     static String document() throws IOException {
-        return only((id, operation) -> !id.equals(TaskSigner.NAME));
+        return only((id, operation) -> !OF_THE_PLANNER.contains(id));
     }
 
     /** The document on a task's socket whose project names a service under {@code signed}. */
@@ -78,13 +81,14 @@ final class StandInDaemon implements AutoCloseable {
 
     /**
      * The document on a task's socket whose project lists a service under {@code signed} and has no
-     * {@code mcp} section: no call but {@code SignFor}, every schema kept.
+     * {@code mcp} section: no call but {@code SignFor} and {@code ToolsGranted}, every schema kept.
      */
     static String signForAlone() throws IOException {
         return only(
                 "daemon-task.json",
                 (id, operation) ->
-                        Set.of(TaskSigner.NAME, OpenApiTools.INFO, "getDescription").contains(id));
+                        OF_THE_PLANNER.contains(id)
+                                || Set.of(OpenApiTools.INFO, "getDescription").contains(id));
     }
 
     /**
@@ -101,7 +105,7 @@ final class StandInDaemon implements AutoCloseable {
                                 operation.put("x-mcp", true);
                                 found.add(id);
                             }
-                            return !id.equals(TaskSigner.NAME);
+                            return !OF_THE_PLANNER.contains(id);
                         });
         if (!found.equals(wanted)) {
             throw new IllegalArgumentException("The contract has not all of " + wanted);
@@ -135,6 +139,11 @@ final class StandInDaemon implements AutoCloseable {
         return only("daemon.json", keep);
     }
 
+    /** A task's document without its question for the grant, as a porelod before it serves it. */
+    static String signingWithoutTheGrant() throws IOException {
+        return only("daemon-task.json", (id, operation) -> !id.equals(PlannerGrant.NAME));
+    }
+
     private static String only(String name, BiPredicate<String, Map<String, Object>> keep)
             throws IOException {
         final Map<String, Object> document = object(Json.parseDecimals(whole(name)));
@@ -152,6 +161,29 @@ final class StandInDaemon implements AutoCloseable {
         return Json.write(document);
     }
 
+    /** {@code ToolsGranted} for a grant that allows what the given test allows, by its name. */
+    static Method granting(java.util.function.Predicate<String> allowed) {
+        return (parameters, replies) ->
+                replies.last(
+                        Map.of(
+                                "granted",
+                                ((List<?>) parameters.get("operations"))
+                                        .stream()
+                                                .map(StandInDaemon::object)
+                                                .filter(
+                                                        each ->
+                                                                allowed.test(
+                                                                        (String) each.get("name")))
+                                                .map(
+                                                        each ->
+                                                                Map.of(
+                                                                        "name",
+                                                                        each.get("name"),
+                                                                        "kind",
+                                                                        each.get("kind")))
+                                                .toList()));
+    }
+
     /** A document as porelo-mcp reads it. */
     static OpenApiTools.DaemonDescription read(String document) {
         return OpenApiTools.ofDaemon(document, new PrintStream(System.err, true));
@@ -165,7 +197,7 @@ final class StandInDaemon implements AutoCloseable {
         return read(only(
                         (id, operation) -> {
                             operation.put("x-mcp", true);
-                            return !id.equals(TaskSigner.NAME);
+                            return !OF_THE_PLANNER.contains(id);
                         }))
                 .tools();
     }

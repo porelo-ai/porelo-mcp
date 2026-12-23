@@ -1,0 +1,2 @@
+title: 'A task is offered only the planner''s tools its start grants. A call of any other is refused as OperationNotGranted before anything is signed or sent, and where nothing is granted plannerStatus says NOT_GRANTED.'
+type: added

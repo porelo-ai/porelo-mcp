@@ -316,7 +316,13 @@ class ServeCommandTest {
         try (StandInPlanner planner = new StandInPlanner(directory);
                 var daemon =
                         new StandInDaemon(
-                                directory, described, Map.of("SignFor", keys.signFor()))) {
+                                directory,
+                                described,
+                                Map.of(
+                                        "SignFor",
+                                        keys.signFor(),
+                                        PlannerGrant.NAME,
+                                        StandInDaemon.granting("getStory"::equals)))) {
             planner.openApi = PlannerCommandTest.description();
             planner.certifiers = keys.allowed();
             planner.scratch = Files.createDirectory(directory.resolve("scratch"));
@@ -390,6 +396,8 @@ class ServeCommandTest {
             assertThat(listed)
                     .as("the planner's tools: %s", started.errors())
                     .contains("\"name\":\"getStory\"")
+                    .doesNotContain("\"name\":\"listStories\"")
+                    .doesNotContain("\"name\":\"" + PlannerGrant.NAME + "\"")
                     .doesNotContain("\"name\":\"" + TaskTools.STATUS + "\"")
                     .doesNotContain("\"name\":\"" + TaskSigner.NAME + "\"");
             if (daemonTools) {

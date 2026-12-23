@@ -158,7 +158,7 @@ class StdioCommandTest {
                             if (id.equals("Stop")) {
                                 operation.remove("x-mcp");
                             }
-                            return !id.equals("SignFor");
+                            return !StandInDaemon.OF_THE_PLANNER.contains(id);
                         });
         assertThat(StandInDaemon.idsIn(description, each -> !each.containsKey("x-mcp")))
                 .as("Stop's marker taken out")

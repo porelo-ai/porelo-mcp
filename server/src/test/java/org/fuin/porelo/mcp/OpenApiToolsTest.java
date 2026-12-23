@@ -33,7 +33,7 @@ class OpenApiToolsTest {
                 }
             }
         }
-        assertThat(allowed).as("the real description's allowed reference set").hasSize(46);
+        assertThat(allowed).as("the real description's allowed reference set").hasSize(50);
         OpenApiTools.Description described = OpenApiTools.of(Json.write(fixture));
         McpSession session = new McpSession(described.tools(), (method, args) -> Map.of(), "0");
         Map<String, Object> reply =
@@ -71,7 +71,7 @@ class OpenApiToolsTest {
         assertThat(OpenApiTools.of(Json.write(fixture)).tools())
                 .as("a future marked operation")
                 .extracting(Tool::name)
-                .hasSize(47)
+                .hasSize(51)
                 .contains("future");
     }
 
@@ -86,9 +86,9 @@ class OpenApiToolsTest {
 
         assertThat(fixed.tools())
                 .as(
-                        "the fixture's 45 operations under /projects/{project}, neither /plans nor /future")
+                        "the fixture's 49 operations under /projects/{project}, neither /plans nor /future")
                 .extracting(Tool::name)
-                .hasSize(45)
+                .hasSize(49)
                 .doesNotContain("future", "listPlans");
         assertThat(fixed.tools())
                 .as("no input names the project")
@@ -417,6 +417,24 @@ class OpenApiToolsTest {
                 .as("x-mcp needs an explicit decision")
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("x-mcp");
+    }
+
+    // Harm: an operation that writes offered under a grant that only reads, since its description
+    // did not say what it does.
+    @ParameterizedTest
+    @ValueSource(strings = {"null", "\"\"", "\"Read\"", "\"read write\"", "true", "[\"read\"]"})
+    void anOperationWithoutOneOfTheTwoAccessesIsRefused(String access) {
+        Map<String, Object> operation = operation("read");
+        operation.put("x-mcp-access", Json.parseExact(access));
+        assertThatThrownBy(() -> OpenApiTools.of(document(operation)))
+                .as("x-mcp-access is read or write")
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("x-mcp-access");
+        operation.remove("x-mcp-access");
+        assertThatThrownBy(() -> OpenApiTools.of(document(operation)))
+                .as("x-mcp-access is missing")
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("x-mcp-access");
     }
 
     // Harm: an operation with no decision is accidentally offered.
@@ -980,6 +998,8 @@ class OpenApiToolsTest {
                         id,
                         "x-mcp",
                         true,
+                        "x-mcp-access",
+                        "read",
                         "tags",
                         List.of("tracker"),
                         "responses",

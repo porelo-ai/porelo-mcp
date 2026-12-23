@@ -512,6 +512,9 @@ A revision the planner no longer keeps is never an empty page: it is the planner
 An agent in a Porelo task reads the plan the same way through its task socket, without naming the project: its
 calls go to its own task's project. `listPlans` reads the plans of every project, so a task is not offered it.
 
+A task is offered only the tools its start grants. A call of any other is refused as `OperationNotGranted`, and where
+nothing is granted the tool `plannerStatus` says `NOT_GRANTED`.
+
 ## You want your agent to tell you what happened under a plan
 
 You ask your agent: "What happened under the plan of project `example` since I last looked?"
@@ -711,8 +714,9 @@ These tools read and change issues and stories.
 
 ### Group `plan`
 
-These tools read plans, runs and the work rules. `proposeStoryWork` and `previewPlan` only preview; none of them starts
-anything. A story and an issue name no run in their own answers: `getStoryWork` reads a story's run, `getIssueWork` an
+These tools read plans, runs and the work rules. `proposeStoryWork` and `previewPlan` only preview. Only two change
+anything, `answerNeedsYou` and `reportTask`, and both are for a running plan's deputy: a task that may decide for its
+plan. A story and an issue name no run in their own answers: `getStoryWork` reads a story's run, `getIssueWork` an
 issue's work, and `getProjectWork` both for the whole project.
 
 | Tool | What it does |
@@ -732,3 +736,7 @@ issue's work, and `getProjectWork` both for the whole project.
 | `getPlanReport` | Read what happened under one plan, grouped, with its usage and ends. |
 | `getVariants` | Read the variants the person kept of a plan, each with its inputs and ends. |
 | `previewPlan` | Preview a running plan under given inputs, which writes nothing. |
+| `getPlanWork` | Read a running plan's work for its deputy: its runs, and the items that ask the person, with the answers allowed now. |
+| `getPlanWatch` | Read what a plan's watch sees: the tasks at work, and those stalled, over their rounds or refused at the start. |
+| `answerNeedsYou` | Answer, as the plan's deputy, an item that asks the person, with a reason. |
+| `reportTask` | Report, as the plan's deputy, a task that is stalled, over its rounds or breaks a rule; the task is stopped or the person asked. |
