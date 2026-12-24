@@ -174,6 +174,7 @@ final class ServeCommand {
                 PlannerClient.of(environment, limits, signer, tracing),
                 signer,
                 new PlannerGrant(daemon::ask),
+                Transfers.of(new TaskFiles(daemon::ask), limits.services(PlannerClient.WRITE)),
                 err,
                 description.errors());
     }

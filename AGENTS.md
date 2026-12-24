@@ -95,6 +95,8 @@ an RPM package of its own.
 - **A task is offered only the planner's operations its grant allows**, as `porelod`'s `ToolsGranted` answers on the
   task's own daemon socket at each tool list; any other is refused by name before it is signed. `porelo-mcp` judges no
   grant itself, and the planner's check of each call alone counts.
+- **Outside a task it reads and writes files only in the folder it was started in**, through the one guard
+  `WorkingFolder` ([doc/binding.md](doc/binding.md#files)); inside a task a fetched file goes to `porelod` alone.
 - **No secret value ever leaves through it.** The contract gives none, and a tool that would carry one is a fault of the
   contract, raised with porelo.
 - **It never listens on TCP, and the collector of its traces is the one place it connects to over TCP**

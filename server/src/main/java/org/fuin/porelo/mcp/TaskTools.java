@@ -1,5 +1,6 @@
 package org.fuin.porelo.mcp;
 
+import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -7,6 +8,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import org.fuin.porelo.contracts.base.Json;
 import org.jspecify.annotations.Nullable;
 
@@ -30,6 +32,9 @@ final class TaskTools implements Toolbox {
     /** The refusal of a call the grant does not allow, as the planner itself names it. */
     private static final String NOT_GRANTED = "OperationNotGranted";
 
+    /** The refusal of an operation marked as not for a task, as the planner itself names it. */
+    static final String NOT_FOR_AGENTS = "NotForAgents";
+
     /** porelod's own words for each of its errors, by the error's name. */
     private final Map<String, String> errors;
 
@@ -45,6 +50,8 @@ final class TaskTools implements Toolbox {
     private final TaskSigner signer;
 
     private final PlannerGrant grant;
+
+    private final Transfers transfers;
 
     private final Lines err;
 
@@ -70,6 +77,7 @@ final class TaskTools implements Toolbox {
      * @param planner The planner, its requests signed by {@code signer}.
      * @param signer The task's signer, which learns the task's project.
      * @param grant What of the planner the task may call.
+     * @param transfers Carries the files a task fetches.
      * @param err Where a planner that cannot be offered is named.
      * @param errors porelod's own words for each of its errors, by the error's name.
      */
@@ -79,6 +87,7 @@ final class TaskTools implements Toolbox {
             Planner planner,
             TaskSigner signer,
             PlannerGrant grant,
+            Transfers transfers,
             Lines err,
             Map<String, String> errors) {
         for (final Tool tool : daemonTools) {
@@ -94,6 +103,7 @@ final class TaskTools implements Toolbox {
         this.planner = new Forgetting(planner);
         this.signer = signer;
         this.grant = grant;
+        this.transfers = transfers;
         this.err = err;
         this.errors = Map.copyOf(errors);
     }
@@ -217,7 +227,7 @@ final class TaskTools implements Toolbox {
         }
         Granted answer;
         try {
-            answer = new Granted(read, grant.of(read.operations()), null);
+            answer = new Granted(read, grant.of(read.forTasks()), null);
         } catch (Planner.Unavailable ex) {
             answer = new Granted(read, Set.of(), ex);
         }
@@ -292,9 +302,8 @@ final class TaskTools implements Toolbox {
                             java.util.Collections.unmodifiableMap(tools),
                             description.operations(),
                             description.refusals(),
-                            new PlannerDaemon(planner, description, signer::project));
+                            new PlannerDaemon(planner, description, transfers, signer::project));
             loaded = read;
-            description.sayLeftOut(err);
             succeeded();
             return read;
         } catch (Planner.Unavailable ex) {
@@ -409,7 +418,22 @@ final class TaskTools implements Toolbox {
             Map<String, Tool> tools,
             List<OpenApiTools.Operation> operations,
             Set<String> refusals,
-            PlannerDaemon daemon) {}
+            PlannerDaemon daemon) {
+
+        /** The operations no mark closes to a task. */
+        List<OpenApiTools.Operation> forTasks() {
+            return operations.stream().filter(each -> each.notForTasks() == null).toList();
+        }
+
+        /** Why no task may call an operation, or {@code null} when no mark says so. */
+        @Nullable String notForTasks(String id) {
+            return operations.stream()
+                    .filter(each -> each.id().equals(id))
+                    .findFirst()
+                    .map(OpenApiTools.Operation::notForTasks)
+                    .orElse(null);
+        }
+    }
 
     /** What the grant allows of one reading's operations, or why that is not known. */
     private record Granted(Loaded of, Set<String> names, Planner.@Nullable Unavailable failure) {}
@@ -450,6 +474,10 @@ final class TaskTools implements Toolbox {
         @Override
         public Map<String, Object> call(
                 String method, Map<String, Object> parameters, Cancellation cancellation) {
+            final @Nullable String closed = read.notForTasks(method);
+            if (closed != null) {
+                throw new CallFailed(NOT_FOR_AGENTS, Map.of("operation", method, "why", closed));
+            }
             if (!known(read).contains(method)) {
                 throw new CallFailed(NOT_GRANTED, Map.of("operation", method));
             }
@@ -477,8 +505,23 @@ final class TaskTools implements Toolbox {
 
         @Override
         public Answer call(Request request) {
+            return forgetting(() -> planner.call(request));
+        }
+
+        @Override
+        public Answer attach(
+                Request request, long length, InputStream content, Cancellation cancellation) {
+            return forgetting(() -> planner.attach(request, length, content, cancellation));
+        }
+
+        @Override
+        public Answer fetch(Request request, long most, Sink sink, Cancellation cancellation) {
+            return forgetting(() -> planner.fetch(request, most, sink, cancellation));
+        }
+
+        private Answer forgetting(Supplier<Answer> call) {
             try {
-                return planner.call(request);
+                return call.get();
             } catch (Unavailable ex) {
                 if (ex.reason() == Reason.NOT_RUNNING) {
                     loaded = null;

@@ -1,5 +1,8 @@
 package org.fuin.porelo.mcp;
 
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -7,7 +10,7 @@ import org.jspecify.annotations.Nullable;
  * one REST call over its socket. Finding the socket and, for a task, signing the request happen
  * behind it; what comes out is the planner's own answer.
  */
-public interface Planner {
+interface Planner {
 
     /**
      * The planner's OpenAPI description, as {@code GET /openapi} answers it.
@@ -26,6 +29,56 @@ public interface Planner {
      * @throws Unavailable When the planner cannot be reached or gives no answer.
      */
     Answer call(Request request);
+
+    /**
+     * Sends a file as a request's body, read as it is sent, and returns the planner's answer,
+     * whatever its status.
+     *
+     * @param request The request, without a body of its own.
+     * @param length The file's bytes, exactly as many as are sent.
+     * @param content The file.
+     * @param cancellation Ends the transfer when cancelled.
+     * @return The planner's answer.
+     * @throws Unavailable When the planner cannot be reached or gives no answer.
+     */
+    Answer attach(Request request, long length, InputStream content, Cancellation cancellation);
+
+    /**
+     * Sends one request whose successful answer is a file.
+     *
+     * @param request The request.
+     * @param most The most bytes of the file.
+     * @param sink Says where the file goes; asked only once a successful answer's head is there.
+     * @param cancellation Ends the transfer when cancelled.
+     * @return The planner's answer, whatever its status; its body is empty when the file came.
+     * @throws Unavailable When the planner cannot be reached or gives no whole answer.
+     */
+    Answer fetch(Request request, long most, Sink sink, Cancellation cancellation);
+
+    /** Where a fetched file's bytes go. */
+    @FunctionalInterface
+    interface Sink {
+
+        /**
+         * Chooses where they go.
+         *
+         * @param given What the answer's head says of the file.
+         * @return Where they go; its closing is the caller's.
+         * @throws IOException When it cannot be opened.
+         */
+        OutputStream into(Given given) throws IOException;
+    }
+
+    /**
+     * What an answer's head says of a file, none of it believed.
+     *
+     * @param contentType The {@code Content-Type}, empty when absent.
+     * @param length The {@code Content-Length}, or {@code null} when absent or no number.
+     * @param disposition The {@code Content-Disposition}, or {@code null} when absent.
+     * @param from The {@code Content-Location}, empty when absent.
+     */
+    record Given(
+            String contentType, @Nullable Long length, @Nullable String disposition, String from) {}
 
     /**
      * One request to the planner.

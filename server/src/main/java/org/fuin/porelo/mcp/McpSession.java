@@ -1,5 +1,6 @@
 package org.fuin.porelo.mcp;
 
+import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -500,7 +501,8 @@ public final class McpSession {
         return result(id, toolResult(refused, true, modern, false));
     }
 
-    private static String progress(Object token, long count, Map<String, Object> reply) {
+    private static String progress(Object token, long count, Map<String, Object> all) {
+        final Map<String, Object> reply = withoutImage(all);
         final Map<String, Object> parameters = new LinkedHashMap<>();
         parameters.put("progressToken", token);
         parameters.put("progress", count);
@@ -512,12 +514,36 @@ public final class McpSession {
         return Json.write(notification);
     }
 
+    /** A reply without the picture in it, which JSON cannot hold. */
+    private static Map<String, Object> withoutImage(Map<String, Object> reply) {
+        if (!(reply.get(Image.KEY) instanceof Image)) {
+            return reply;
+        }
+        final Map<String, Object> rest = new LinkedHashMap<>(reply);
+        rest.remove(Image.KEY);
+        return rest;
+    }
+
     private Map<String, Object> toolResult(
-            Map<String, Object> content, boolean isError, boolean modern, boolean runResults) {
+            Map<String, Object> reply, boolean isError, boolean modern, boolean runResults) {
+        final Map<String, Object> content = withoutImage(reply);
         final Map<String, Object> result = new LinkedHashMap<>();
-        result.put(
-                "content",
-                isError || !runResults ? List.of(text(Json.write(content))) : texts(content));
+        final List<Map<String, Object>> shown =
+                new java.util.ArrayList<>(
+                        isError || !runResults
+                                ? List.of(text(Json.write(content)))
+                                : texts(content));
+        if (reply.get(Image.KEY) instanceof Image image) {
+            shown.add(
+                    Map.of(
+                            "type",
+                            "image",
+                            "data",
+                            Base64.getEncoder().encodeToString(image.bytes()),
+                            "mimeType",
+                            image.contentType()));
+        }
+        result.put("content", shown);
         result.put("structuredContent", content);
         result.put("isError", isError);
         return modern ? complete(result) : result;

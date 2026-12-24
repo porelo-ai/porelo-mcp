@@ -3,6 +3,8 @@ package org.fuin.porelo.mcp;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.PrintStream;
+import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -44,10 +46,16 @@ final class PlannerCommand {
                 };
         try {
             final OpenApiTools.Description description = OpenApiTools.of(client.openApi());
-            description.sayLeftOut(err);
             tools = description.tools();
             refusals = description.refusals();
-            daemon = new PlannerDaemon(client, description);
+            daemon =
+                    new PlannerDaemon(
+                            client,
+                            description,
+                            Transfers.of(
+                                    WorkingFolder.of(
+                                            Path.of("").toAbsolutePath(), homes(environment)),
+                                    arguments.limits().services(PlannerClient.WRITE)));
         } catch (Planner.Unavailable ex) {
             final String said = "porelo-mcp: no tools offered: " + ex.reason();
             err.say(said + ": " + ex.getMessage(), said);
@@ -69,5 +77,16 @@ final class PlannerCommand {
             return Main.FAILED;
         }
         return Main.STOPPED;
+    }
+
+    /** The person's home folder, as the account and as the environment name it. */
+    private static List<Path> homes(Map<String, String> environment) {
+        final List<Path> homes = new ArrayList<>();
+        homes.add(Path.of(System.getProperty("user.home")));
+        final String named = environment.get("HOME");
+        if (named != null && !named.isBlank()) {
+            homes.add(Path.of(named));
+        }
+        return homes;
     }
 }

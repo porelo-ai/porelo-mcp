@@ -393,6 +393,41 @@ A save the planner still keeps answers its state, as a queued move does. Otherwi
 | `NoLongerKept` | 410 | The planner took it, but no longer keeps how it ended. The agent looks on the board first. |
 | `SaveNotTold` | 404 | The planner cannot tell which of the two it is. The agent looks on the board first. |
 
+## You want your agent to attach a picture or read one
+
+You ask your agent: "Attach `shots/login.png` to issue `EX1`."
+
+The agent calls `attachFile`, with the item's version as it read it:
+
+```json
+{
+  "project": "example",
+  "item": "EX1",
+  "name": "login.png",
+  "type": "image/png",
+  "version": "v7",
+  "file": "shots/login.png"
+}
+```
+
+- `file` is a path in the folder your agent started `porelo-mcp` in. Nothing outside that folder is ever read, nor a
+  link, nor anything whose name starts with a dot. Started in your home folder, it reads and writes no file at all.
+- It takes no `requestKey`: when the answer is lost, the agent reads the item before it attaches the file again.
+- The planner says which types and sizes the forge takes, and refuses any other by name.
+
+To read an attachment the agent calls `fetchAttachment` with the attachment's `id`. A small PNG, JPEG, GIF or WebP is
+shown to it as an image. Every other file is written into the subfolder `attachments` of that folder, which is made when
+it is missing, and the answer names its path; the name gets a leading `_`, so no tool takes the file for one of yours. A
+file that is there already is never replaced: the tool answers `FileExists`.
+
+The answer also names the file's address as `url`. The agent compares it with the attachment's `url` in the item, both
+without query and fragment. When they differ, the item was changed since the agent read it, and it reads the item again.
+
+An agent in a task can only fetch. Its files lie under `/porelo/files`, where it can read them and not change them, and
+`attachFile` is not offered to it.
+
+In detail: [Files](binding.md#files)
+
 ## You want your agent to read the plan its work runs under
 
 A plan is the planner's own object over a project's running work: its bounds, its stories with their baselines and
@@ -667,7 +702,7 @@ stays as it is. No tool releases a draft, so no agent gets that refusal.
 ## Its tools
 
 Every planner operation marked for agents becomes a tool named by its operation id, with path and query parameters at
-the top level and any request body under `body`.
+the top level and any request body under `body`. A tool that takes a file has `file` in place of `body`.
 
 In detail: [The person's planner's operations](binding.md#the-persons-planners-operations)
 
@@ -696,7 +731,9 @@ These tools read and change issues and stories.
 | `setBlockedBy` | Set the list of issues blocking an issue. |
 | `setIssueText` | Update an issue's title, named text parts, and topic and platform labels. |
 | `comment` | Post a comment on an issue. |
-| `removeAttachment` | Take an attachment's line out of an issue's or a story's text; the file stays at the tracker. |
+| `attachFile` | Attach a file of the working folder to an issue or a story; not offered to a task. |
+| `fetchAttachment` | Fetch one attached file: a small picture is shown, any other file is written. |
+| `removeAttachment` | Take an attachment out of an issue's or a story's text; the file stays at the tracker. |
 | `setPriority` | Set a story's priority. |
 | `previewCorrection` | Preview what a warning's correction would change without saving. |
 | `saveCorrection` | Save a previewed warning correction after confirmation. |

@@ -18,7 +18,13 @@ final class ErrorNames {
 
     /** The refusals porelo-mcp makes itself. */
     private static final Set<String> OWN =
-            Set.of("InvalidArgument", "OperationNotGranted", "MethodNotFound");
+            Set.of(
+                    "InvalidArgument",
+                    "OperationNotGranted",
+                    "MethodNotFound",
+                    TaskTools.NOT_FOR_AGENTS,
+                    WorkingFolder.FILE_REFUSED,
+                    WorkingFolder.FILE_EXISTS);
 
     /** How a planner's refusal without a name is named. */
     private static final Pattern STATUS = Pattern.compile("HttpStatus[1-9][0-9]{2}");

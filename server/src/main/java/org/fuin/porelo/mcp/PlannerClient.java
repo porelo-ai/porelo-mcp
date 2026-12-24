@@ -1,6 +1,8 @@
 package org.fuin.porelo.mcp;
 
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
@@ -42,7 +44,8 @@ final class PlannerClient implements Planner {
 
     /**
      * How long one writing request may take, before the services factor: a board change over a
-     * large board takes the planner minutes, and a write cut off has an unknown outcome.
+     * large board takes the planner minutes, and a write cut off has an unknown outcome. A file
+     * takes as long either way, since the planner exchanges it with the forge meanwhile.
      */
     static final Duration WRITE = Duration.ofMinutes(10);
 
@@ -55,6 +58,8 @@ final class PlannerClient implements Planner {
     private static final String JSON = "application/json";
 
     /** The field of a save's body that carries its caller's key, as the planner names it. */
+    private static final String ANY = "*/*";
+
     private static final String REQUEST_KEY = "requestKey";
 
     private final Supplier<PlannerSockets> sockets;
@@ -84,6 +89,96 @@ final class PlannerClient implements Planner {
          * @throws CallFailedException When no whole answer came.
          */
         PlainAnswer call(PlainRequest request, Limits limits) throws CallFailedException;
+
+        /**
+         * One request whose body is read as it is sent, on a connection of its own.
+         *
+         * @param request The request, without a body.
+         * @param length The body's bytes.
+         * @param content The body.
+         * @param limits How long, and how much of an answer.
+         * @param cancellation Closes the connection when cancelled.
+         * @return The planner's answer, whatever its status.
+         * @throws CallFailedException When no whole answer came.
+         * @throws IOException What the body's stream throws.
+         */
+        default PlainAnswer upload(
+                PlainRequest request,
+                long length,
+                InputStream content,
+                Limits limits,
+                Cancellation cancellation)
+                throws IOException {
+            throw new UnsupportedOperationException("this socket takes no file");
+        }
+
+        /**
+         * One request whose successful answer is handed on as it comes, on a connection of its own.
+         *
+         * @param request The request.
+         * @param most The most bytes of a successful answer.
+         * @param sink Takes a successful answer's body.
+         * @param limits How long, and how much of any other answer.
+         * @param cancellation Closes the connection when cancelled.
+         * @return The answer, without a body when it was handed on.
+         * @throws CallFailedException When no whole answer came.
+         * @throws IOException What the sink throws.
+         */
+        default PlainAnswer download(
+                PlainRequest request,
+                long most,
+                Sink sink,
+                Limits limits,
+                Cancellation cancellation)
+                throws IOException {
+            throw new UnsupportedOperationException("this socket gives no file");
+        }
+    }
+
+    /** One connection per request; the socket's owner is checked where it is found. */
+    private record Connected(Path path) implements Socket {
+
+        @Override
+        public PlainAnswer call(PlainRequest request, Limits limits) throws CallFailedException {
+            try (HttpClient client = client(limits)) {
+                return client.plain(request, limits);
+            }
+        }
+
+        @Override
+        public PlainAnswer upload(
+                PlainRequest request,
+                long length,
+                InputStream content,
+                Limits limits,
+                Cancellation cancellation)
+                throws IOException {
+            try (HttpClient client = client(limits)) {
+                cancellation.onCancel(client::close);
+                return client.upload(request, new HttpClient.Upload(length, content), limits);
+            }
+        }
+
+        @Override
+        public PlainAnswer download(
+                PlainRequest request,
+                long most,
+                Sink sink,
+                Limits limits,
+                Cancellation cancellation)
+                throws IOException {
+            try (HttpClient client = client(limits)) {
+                cancellation.onCancel(client::close);
+                return client.download(
+                        request, most, (status, headers) -> sink.into(given(headers)), limits);
+            }
+        }
+
+        private HttpClient client(Limits limits) {
+            return HttpClient.of(
+                    new HttpClient.Settings(
+                            path, Objects.requireNonNullElse(limits.whole(), READ), null));
+        }
     }
 
     /** Reaches a socket by its path. */
@@ -98,20 +193,8 @@ final class PlannerClient implements Planner {
          */
         Socket at(Path path);
 
-        /** One connection per request; the socket's owner is checked where it is found. */
-        Connector CLIENT =
-                path ->
-                        (request, limits) -> {
-                            try (HttpClient client =
-                                    HttpClient.of(
-                                            new HttpClient.Settings(
-                                                    path,
-                                                    Objects.requireNonNullElse(
-                                                            limits.whole(), READ),
-                                                    null))) {
-                                return client.plain(request, limits);
-                            }
-                        };
+        /** The socket itself. */
+        Connector CLIENT = Connected::new;
     }
 
     /** Signs a task's request over the planner's run. */
@@ -253,11 +336,90 @@ final class PlannerClient implements Planner {
 
     @Override
     public Planner.Answer call(Request request) {
+        final byte @Nullable [] body = request.body() == null ? null : body(request);
+        return exchanged(
+                request,
+                new Sending(
+                        JSON,
+                        body == null ? null : JSON,
+                        limits.services(request.method().equals("GET") ? READ : WRITE),
+                        (socket, sent, limits) ->
+                                socket.call(
+                                        new PlainRequest(
+                                                sent.method(), sent.target(), sent.headers(), body),
+                                        limits)));
+    }
+
+    @Override
+    public Planner.Answer attach(
+            Request request, long length, InputStream content, Cancellation cancellation) {
+        if (signer != null) {
+            // The signature covers a body whole, and a task sends no file.
+            throw new Unavailable(
+                    Reason.NOT_SIGNED, "a request that carries a file is not signed", null);
+        }
+        return exchanged(
+                request,
+                new Sending(
+                        JSON,
+                        "application/octet-stream",
+                        limits.services(WRITE),
+                        (socket, sent, limits) ->
+                                socket.upload(sent, length, content, limits, cancellation)));
+    }
+
+    @Override
+    public Planner.Answer fetch(Request request, long most, Sink sink, Cancellation cancellation) {
+        return exchanged(
+                request,
+                new Sending(
+                        ANY,
+                        null,
+                        limits.services(WRITE),
+                        (socket, sent, limits) ->
+                                socket.download(sent, most, sink, limits, cancellation)));
+    }
+
+    /** What an answer's headers say of the file it holds. */
+    static Given given(List<Header> headers) {
+        final @Nullable String length = first(headers, "Content-Length");
+        return new Given(
+                Objects.requireNonNullElse(first(headers, "Content-Type"), ""),
+                length != null && length.matches("[0-9]{1,18}") ? Long.valueOf(length) : null,
+                first(headers, "Content-Disposition"),
+                Objects.requireNonNullElse(first(headers, "Content-Location"), ""));
+    }
+
+    /**
+     * How one request goes out.
+     *
+     * @param accept Its {@code Accept}.
+     * @param contentType Its body's type, or {@code null} for none.
+     * @param limit How long it may take.
+     * @param way Sends it.
+     */
+    private record Sending(String accept, @Nullable String contentType, Duration limit, Way way) {
+
+        /** Whether an answer of this status is a file, which has a bound of its own. */
+        boolean gives(@Nullable Integer status) {
+            return accept.equals(ANY) && status != null && status / 100 == 2;
+        }
+    }
+
+    /** Sends a request, its headers complete and its body left out, over a socket. */
+    @FunctionalInterface
+    private interface Way {
+        PlainAnswer over(Socket socket, PlainRequest sent, Limits limits) throws IOException;
+    }
+
+    /** One request and its answer, signed and at most once repeated for a task. */
+    private Planner.Answer exchanged(Request request, Sending sending) {
         method(request.method());
         target(request.target());
         final Signer signing = signer;
         if (signing == null) {
-            final PlainAnswer answer = send(connector.at(found().planner()), request, List.of());
+            final PlainAnswer answer =
+                    send(connector.at(found().planner()), request, List.of(), sending);
             if (answer.status() == 401) {
                 throw new Unavailable(
                         Reason.NOT_ACCEPTED, "the planner refused the person's request", null);
@@ -266,7 +428,7 @@ final class PlannerClient implements Planner {
         }
         final Socket tasks = connector.at(found().tasks());
         final byte[] run = run(tasks);
-        final PlainAnswer answer = send(tasks, request, signed(signing, request, run));
+        final PlainAnswer answer = send(tasks, request, signed(signing, request, run), sending);
         if (answer.status() != 401) {
             return answered(answer);
         }
@@ -277,7 +439,7 @@ final class PlannerClient implements Planner {
         if (Arrays.equals(run, again)) {
             throw refusedSigned();
         }
-        final PlainAnswer retried = send(anew, request, signed(signing, request, again));
+        final PlainAnswer retried = send(anew, request, signed(signing, request, again), sending);
         if (retried.status() == 401) {
             throw refusedSigned();
         }
@@ -357,20 +519,24 @@ final class PlannerClient implements Planner {
     }
 
     /** One request and the planner's answer, whatever its status. */
-    private PlainAnswer send(Socket socket, Request request, List<Header> signature) {
+    private PlainAnswer send(
+            Socket socket, Request request, List<Header> signature, Sending sending) {
         final List<Header> headers = new ArrayList<>(signature);
-        headers.add(new Header("Accept", JSON));
-        if (request.body() != null) {
-            headers.add(new Header("Content-Type", JSON));
+        headers.add(new Header("Accept", sending.accept()));
+        if (sending.contentType() != null) {
+            headers.add(new Header("Content-Type", sending.contentType()));
         }
-        final Duration limit = limits.services(request.method().equals("GET") ? READ : WRITE);
+        final Duration limit = sending.limit();
         try (Tracing.Outgoing sent = tracing.toPlanner(request)) {
             // Outside the bytes a task signs, as every header but the signed ones.
             headers.addAll(sent.headers());
-            return answered(sent, socket, request, headers, limit);
+            return answered(sent, socket, request, headers, sending);
         } catch (CallFailedException ex) {
             if (!ex.written()) {
                 throw notRunning(ex);
+            }
+            if (ex.why() == CallFailedException.Why.TOO_LARGE && sending.gives(ex.status())) {
+                throw WorkingFolder.tooLarge("attachment");
             }
             throw new Unavailable(
                     Reason.NO_ANSWER,
@@ -385,6 +551,9 @@ final class PlannerClient implements Planner {
                             + "); it may still carry it out: "
                             + wayBack(request),
                     ex);
+        } catch (IOException ex) {
+            // The file's own side broke, not the planner.
+            throw new UncheckedIOException(ex);
         }
     }
 
@@ -394,21 +563,26 @@ final class PlannerClient implements Planner {
             Socket socket,
             Request request,
             List<Header> headers,
-            Duration limit)
-            throws CallFailedException {
+            Sending sending)
+            throws IOException {
         try {
             final PlainAnswer answer =
-                    socket.call(
-                            new PlainRequest(
-                                    request.method(),
-                                    request.target(),
-                                    List.copyOf(headers),
-                                    request.body() == null ? null : body(request)),
-                            bounded(limit));
+                    sending.way()
+                            .over(
+                                    socket,
+                                    new PlainRequest(
+                                            request.method(),
+                                            request.target(),
+                                            List.copyOf(headers),
+                                            null),
+                                    bounded(sending.limit()));
             sent.answered(answer.status());
             return answer;
         } catch (CallFailedException ex) {
             sent.failed(ex.why().name());
+            throw ex;
+        } catch (IOException | RuntimeException ex) {
+            sent.failed("FILE_NOT_CARRIED");
             throw ex;
         }
     }
@@ -432,20 +606,19 @@ final class PlannerClient implements Planner {
     }
 
     private static Planner.Answer answered(PlainAnswer answer) {
-        final List<String> types = values(answer, "Content-Type");
-        final List<String> waits = values(answer, "Retry-After");
         return new Planner.Answer(
                 answer.status(),
-                types.isEmpty() ? "" : types.get(0),
+                Objects.requireNonNullElse(first(answer.headers(), "Content-Type"), ""),
                 new String(answer.body(), StandardCharsets.UTF_8),
-                retryAfter(waits.isEmpty() ? null : waits.get(0)));
+                retryAfter(first(answer.headers(), "Retry-After")));
     }
 
-    private static List<String> values(PlainAnswer answer, String name) {
-        return answer.headers().stream()
+    private static @Nullable String first(List<Header> headers, String name) {
+        return headers.stream()
                 .filter(header -> header.name().equalsIgnoreCase(name))
                 .map(Header::value)
-                .toList();
+                .findFirst()
+                .orElse(null);
     }
 
     /**

@@ -1,0 +1,13 @@
+{
+  "comment": "One entry for each different shape of a call in SystemCalls.",
+  "foreign": {
+    "downcalls": [
+      { "returnType": "jlong", "parameterTypes": ["jlong", "jlong", "void*", "void*", "jlong"], "options": { "captureCallState": true, "firstVariadicArg": 1 } },
+      { "returnType": "jint", "parameterTypes": ["jint", "void*", "jint", "jint", "void*"], "options": { "captureCallState": true } },
+      { "returnType": "jint", "parameterTypes": ["jint", "void*", "jint", "void*", "jint"], "options": { "captureCallState": true } },
+      { "returnType": "jint", "parameterTypes": ["jint", "void*", "jint"], "options": { "captureCallState": true } },
+      { "returnType": "jlong", "parameterTypes": ["jint", "void*", "jlong"], "options": { "captureCallState": true } },
+      { "returnType": "jint", "parameterTypes": ["jint"], "options": { "captureCallState": true } }
+    ]
+  }
+}

@@ -7,6 +7,7 @@ What holds and why: one row per decision, and its full text below.
 | MCP layer | [MCP is spoken by a small layer of its own, not by an SDK](#mcp-is-spoken-by-a-small-layer-of-its-own-not-by-an-sdk) |
 | MCP version | [It speaks both eras: `initialize` up to `2025-11-25`, and `2026-07-28`](#it-speaks-both-eras-initialize-up-to-2025-11-25-and-2026-07-28) |
 | Daemon and planner | [The daemon and the planner are called by one plain call of porelo-contracts](#the-daemon-and-the-planner-are-called-by-one-plain-call-of-porelo-contracts) |
+| Files | [The working folder is guarded by system calls](#the-working-folder-is-guarded-by-system-calls) |
 
 ## MCP is spoken by a small layer of its own, not by an SDK
 
@@ -103,6 +104,20 @@ generated client nor a generated record.
 - Its tests read both contracts from porelo-contracts' jars, so no copy here can fall behind.
 
 What would change the answer: a tool that needs more than the description says.
+
+## The working folder is guarded by system calls
+
+`porelo-mcp` opens the files an agent names through `openat2`, and gives a fetched one its name through `renameat2`,
+called by Java's foreign function interface in one class, `SystemCalls`.
+
+- Java's file API follows links in every part of a path but the last, and checks a path in one call and opens it in
+  another. What changes in between leads elsewhere, and here that is a key of the person's sent to a forge.
+- `openat2` refuses every link and every mount beneath a held descriptor in the one call that opens the file; the checks
+  and the reading then use that descriptor.
+- `renameat2` never replaces a file that is there; Java's atomic move does.
+- A kernel without `openat2`, before Linux 5.6, gets no file tool that works rather than a weaker guard.
+
+What would change the answer: a Java API that opens beneath a folder without following links.
 
 ## The planner's sockets and forms come from the planner's client
 

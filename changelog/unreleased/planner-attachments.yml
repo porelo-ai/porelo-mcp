@@ -1,0 +1,2 @@
+title: 'An agent attaches a file of its working folder to an issue or a story and fetches an attachment: a small PNG, JPEG, GIF or WebP is shown to it as an image, any other file is written into its subfolder attachments, or inside a task to /porelo/files, and nothing that is there is replaced. Nothing outside the folder is read or written, and a task only fetches.'
+type: added

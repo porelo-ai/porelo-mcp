@@ -32,7 +32,53 @@ final class OpenApiTools {
 
     /** What porelo-mcp calls itself; SignFor would sign any request for whoever may call it. */
     private static final Set<String> OWN =
-            Set.of(INFO, DESCRIPTION, TaskSigner.NAME, PlannerGrant.NAME);
+            Set.of(INFO, DESCRIPTION, TaskSigner.NAME, PlannerGrant.NAME, TaskFiles.NAME);
+
+    /** The argument that names the file an operation takes. */
+    static final String FILE = "file";
+
+    private static final Map<String, Object> FILE_SCHEMA =
+            Map.of(
+                    "type",
+                    "string",
+                    "description",
+                    "The file whose bytes are sent: a path relative to the working folder this server"
+                            + " was started in. No part of it may start with a dot or be a link,"
+                            + " and the file has at most "
+                            + WorkingFolder.MOST
+                            + " bytes.");
+
+    /** What a tool answers that fetches a file. */
+    private static final Map<String, Object> FETCHED_SCHEMA =
+            Map.of(
+                    "type",
+                    "object",
+                    "description",
+                    "A small picture is shown as an image, with its name; any other file is written"
+                            + " and its path given.",
+                    "properties",
+                    Map.of(
+                            "path",
+                            Map.of("type", "string", "description", "Where the file was written."),
+                            "name",
+                            Map.of("type", "string", "description", "The shown picture's name."),
+                            "contentType",
+                            Map.of("type", "string"),
+                            "size",
+                            Map.of("type", "integer", "description", "Its bytes."),
+                            "url",
+                            Map.of(
+                                    "type",
+                                    "string",
+                                    "description",
+                                    "Its address at the tracker, without query and fragment.")),
+                    "required",
+                    List.of("contentType", "size"));
+
+    /** An old id can answer another file, which only the file's address shows. */
+    private static final String FETCHED_WORDS =
+            "Compare the answer's `url` with the attachment's `url`, both without query and"
+                    + " fragment, and read the item again when they differ.";
 
     private static final String APPLICATION_JSON = "application/json";
 
@@ -93,29 +139,13 @@ final class OpenApiTools {
 
     /**
      * The tools, the REST operations to which their calls are forwarded, and the names the
-     * description gives in the words of its answers. {@code leftOut} names the operations marked
-     * for agents that are no tools because they carry a file.
+     * description gives in the words of its answers.
      */
-    record Description(
-            List<Tool> tools,
-            List<Operation> operations,
-            Set<String> refusals,
-            List<String> leftOut) {
+    record Description(List<Tool> tools, List<Operation> operations, Set<String> refusals) {
         Description {
             refusals = Set.copyOf(refusals);
             tools = List.copyOf(tools);
             operations = List.copyOf(operations);
-            leftOut = List.copyOf(leftOut);
-        }
-
-        /** Names each operation left out. */
-        void sayLeftOut(Lines err) {
-            leftOut.forEach(
-                    id ->
-                            err.say(
-                                    "porelo-mcp: " + id + " is no tool: it carries a file",
-                                    "porelo-mcp: an operation of the planner that carries a file"
-                                            + " is no tool"));
         }
 
         /**
@@ -173,10 +203,12 @@ final class OpenApiTools {
                                 operation.pathArguments(),
                                 operation.queryArguments(),
                                 operation.body(),
+                                operation.answersFile(),
                                 required,
-                                operation.access()));
+                                operation.access(),
+                                operation.notForTasks()));
             }
-            return new Description(kept, routed, refusals, leftOut);
+            return new Description(kept, routed, refusals);
         }
     }
 
@@ -184,7 +216,8 @@ final class OpenApiTools {
      * The routing information of one offered operation, with the arguments its description
      * requires: every path parameter, each query parameter marked required, and the body when its
      * requestBody is required. {@code access} is the planner's own word for whether it reads or
-     * writes.
+     * writes. {@code notForTasks} is the planner's reason why no task may call it, by its mark
+     * alone and never by what it carries, or {@code null}.
      */
     record Operation(
             String id,
@@ -192,14 +225,26 @@ final class OpenApiTools {
             String path,
             List<String> pathArguments,
             List<String> queryArguments,
-            boolean body,
+            Body body,
+            boolean answersFile,
             List<String> requiredArguments,
-            String access) {
+            String access,
+            @Nullable String notForTasks) {
         Operation {
             pathArguments = List.copyOf(pathArguments);
             queryArguments = List.copyOf(queryArguments);
             requiredArguments = List.copyOf(requiredArguments);
         }
+    }
+
+    /** What an operation's request carries. */
+    enum Body {
+        /** Nothing. */
+        NONE,
+        /** The argument {@code body}, as JSON. */
+        JSON,
+        /** The bytes of the file the argument {@value #FILE} names. */
+        FILE
     }
 
     /**
@@ -219,7 +264,6 @@ final class OpenApiTools {
 
     /**
      * Reads and bounds the planner's description, refusing ambiguous operation names or visibility.
-     * An operation whose body or answer is a file is left out, since no tool carries one.
      *
      * @param openApiJson The document as the planner serves it.
      * @return The tools and what calling them needs.
@@ -431,7 +475,6 @@ final class OpenApiTools {
     private Description read() {
         final List<Tool> tools = new ArrayList<>();
         final List<Operation> operations = new ArrayList<>();
-        final List<String> leftOut = new ArrayList<>();
         final Set<String> ids = new HashSet<>();
         long size = 0;
         for (final var path : object(document.get("paths"), "OpenAPI paths").entrySet()) {
@@ -449,20 +492,8 @@ final class OpenApiTools {
                     throw new IllegalArgumentException("Duplicate operationId: " + id);
                 }
                 final Object marker = operation.get("x-mcp");
-                if (marker instanceof String excluded && excluded.startsWith("false ")) {
-                    final String reason = excluded.substring(6);
-                    if (reason.isEmpty()
-                            || !reason.equals(reason.strip())
-                            || reason.length() > AgentMarker.MOST_REASON) {
-                        throw new IllegalArgumentException("Invalid x-mcp for " + id);
-                    }
-                    continue;
-                }
                 if (!Boolean.TRUE.equals(marker)) {
-                    throw new IllegalArgumentException("Invalid x-mcp for " + id);
-                }
-                if (carriesFile(operation)) {
-                    leftOut.add(id);
+                    excluded("x-mcp", id, String.valueOf(marker));
                     continue;
                 }
                 final Tool tool =
@@ -475,7 +506,7 @@ final class OpenApiTools {
                 tools.add(tool);
             }
         }
-        return new Description(tools, operations, refusals(), leftOut);
+        return new Description(tools, operations, refusals());
     }
 
     private Tool tool(
@@ -521,8 +552,9 @@ final class OpenApiTools {
                 operation.containsKey("requestBody")
                         ? dereference(operation.get("requestBody"))
                         : Map.of();
-        final @Nullable Object bodySchema = jsonSchema(body);
-        if (operation.containsKey("requestBody") && bodySchema == null) {
+        final boolean file = isFile(body);
+        final @Nullable Object bodySchema = file ? null : jsonSchema(body);
+        if (operation.containsKey("requestBody") && !file && bodySchema == null) {
             throw new IllegalArgumentException("Unsupported requestBody content for " + id);
         }
         if (bodySchema != null) {
@@ -533,6 +565,13 @@ final class OpenApiTools {
                 required.add("body");
             }
         }
+        if (file) {
+            if (properties.put(FILE, FILE_SCHEMA) != null) {
+                throw new IllegalArgumentException("Parameter file clashes with the request body");
+            }
+            required.add(FILE);
+        }
+        final boolean answersFile = answersFile(operation);
         final Map<String, Object> input = new LinkedHashMap<>();
         input.put("type", "object");
         input.put("properties", properties);
@@ -547,9 +586,11 @@ final class OpenApiTools {
                         path,
                         paths,
                         queries,
-                        bodySchema != null,
+                        file ? Body.FILE : bodySchema != null ? Body.JSON : Body.NONE,
+                        answersFile,
                         required,
-                        access(id, operation)));
+                        access(id, operation),
+                        notForTasks(id, operation)));
         final List<String> words = new ArrayList<>();
         words.add("Group: " + group(id, operation) + ".");
         for (final String field : List.of("summary", "description")) {
@@ -557,12 +598,40 @@ final class OpenApiTools {
                 words.add(value);
             }
         }
+        if (answersFile) {
+            words.add(FETCHED_WORDS);
+        }
         return new Tool(
                 id,
                 id,
                 String.join("\n\n", words),
                 new Schema(false).root(input),
-                output(operation, new Schema(false)));
+                answersFile ? FETCHED_SCHEMA : output(operation, new Schema(false)));
+    }
+
+    /**
+     * The reason an operation's mark gives why no task may call it, or {@code null} when it has no
+     * such mark. The mark has the form of {@code x-mcp}; any other refuses the description.
+     */
+    private static @Nullable String notForTasks(String id, Map<String, Object> operation) {
+        final Object marker = operation.get("x-porelo-task");
+        if (!operation.containsKey("x-porelo-task") || Boolean.TRUE.equals(marker)) {
+            return null;
+        }
+        return excluded("x-porelo-task", id, marker);
+    }
+
+    /** The reason of a mark {@code "false <reason>"}. */
+    private static String excluded(String mark, String id, @Nullable Object marker) {
+        if (marker instanceof String excluded && excluded.startsWith("false ")) {
+            final String reason = excluded.substring(6);
+            if (!reason.isEmpty()
+                    && reason.equals(reason.strip())
+                    && reason.length() <= AgentMarker.MOST_REASON) {
+                return reason;
+            }
+        }
+        throw new IllegalArgumentException("Invalid " + mark + " for " + id);
     }
 
     /** Whether an offered operation reads or writes, which a grant may be limited by. */
@@ -704,16 +773,11 @@ final class OpenApiTools {
         return Boolean.FALSE.equals(current);
     }
 
-    /** Whether an operation's body or its answer is a file. */
-    private boolean carriesFile(Map<String, Object> operation) {
+    /** Whether an operation's successful answer is a file. */
+    private boolean answersFile(Map<String, Object> operation) {
         final @Nullable String first = success(operation);
-        return (operation.containsKey("requestBody")
-                        && isFile(dereference(operation.get("requestBody"))))
-                || (first != null
-                        && isFile(
-                                dereference(
-                                        object(operation.get("responses"), "responses")
-                                                .get(first))));
+        return first != null
+                && isFile(dereference(object(operation.get("responses"), "responses").get(first)));
     }
 
     /**

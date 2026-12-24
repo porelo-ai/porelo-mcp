@@ -58,6 +58,15 @@ final class StandInPlanner implements AutoCloseable {
      */
     final List<Map.Entry<String, String>> bodies = Collections.synchronizedList(new ArrayList<>());
 
+    /** Every request's body in bytes, by its socket, method and target. */
+    final List<Map.Entry<String, byte[]>> files = Collections.synchronizedList(new ArrayList<>());
+
+    /** The file it answers a GET of a planted path with, or {@code null} to answer as any. */
+    volatile byte[] file;
+
+    /** The headers that say what the file is. */
+    volatile List<Header> fileHeaders = List.of();
+
     /** The trace each request that named one carried, by its socket, method and target. */
     final List<Map.Entry<String, String>> traces = Collections.synchronizedList(new ArrayList<>());
 
@@ -166,6 +175,7 @@ final class StandInPlanner implements AutoCloseable {
         final String sent = new String(request.body(), StandardCharsets.UTF_8);
         seen.add(line + " " + request.headers() + " " + sent);
         bodies.add(Map.entry(line, sent));
+        files.add(Map.entry(line, request.body()));
         final String trace = request.header("traceparent");
         if (trace != null) {
             traces.add(Map.entry(line, trace));
@@ -207,6 +217,11 @@ final class StandInPlanner implements AutoCloseable {
             }
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
+            return;
+        }
+        final byte[] given = file;
+        if (given != null && request.method().equals("GET")) {
+            answering.raw(200, fileHeaders, given);
             return;
         }
         final String answered = body;

@@ -12,6 +12,8 @@
     <name>Porelo MCP Server</name>
     <description>Offers every method of the daemon's contract marked for agents as an MCP tool</description>
     <properties>
+        <!-- The working folder's guard makes system calls. -->
+        <argLine>--enable-native-access=ALL-UNNAMED</argLine>
         <!-- JSON, and HTTP over a Unix socket to the daemon and the planner; the contracts themselves only in tests. -->
         <porelo-contracts.version>0.1.0-SNAPSHOT</porelo-contracts.version>
         <!-- Records the tool calls and sends them to the collector. -->
@@ -109,6 +111,9 @@
                 <directory>src/main/resources-filtered</directory>
                 <filtering>true</filtering>
             </resource>
+            <resource>
+                <directory>src/main/resources</directory>
+            </resource>
         </resources>
         <plugins>
             <plugin>
@@ -147,6 +152,8 @@
                                 <!-- The baseline every x86-64 CPU has, as every Porelo executable: the default
                                      would ask for AVX2 and refuse to start on an older machine. -->
                                 <buildArg>-march=x86-64</buildArg>
+                                <!-- The working folder's guard makes system calls. -->
+                                <buildArg>--enable-native-access=ALL-UNNAMED</buildArg>
                             </buildArgs>
                         </configuration>
                         <executions>

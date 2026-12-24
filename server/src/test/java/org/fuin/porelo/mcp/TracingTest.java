@@ -334,7 +334,8 @@ class TracingTest {
                     new McpSession(
                             Toolbox.of(
                                     description.tools(),
-                                    new PlannerDaemon(client, description),
+                                    new PlannerDaemon(
+                                            client, description, TransfersTest.noFolder()),
                                     false),
                             "0",
                             tracing);

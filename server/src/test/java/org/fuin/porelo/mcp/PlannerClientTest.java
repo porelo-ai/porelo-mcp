@@ -61,6 +61,63 @@ class PlannerClientTest {
     /** The requests each signature was made over, in order. */
     private final List<PlannerSignature.Request> signedRequests = new ArrayList<>();
 
+    // Harm: a transfer nobody waits for runs on for minutes and keeps one of the two places.
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+    void aCancelEndsATransferThatIsUnderWay(
+            boolean fetching, @org.junit.jupiter.api.io.TempDir Path place) throws Exception {
+        final Cancellation cancellation = new Cancellation();
+        final java.util.concurrent.CountDownLatch held = new java.util.concurrent.CountDownLatch(1);
+        try (StandInPlanner stalling = new StandInPlanner(place)) {
+            stalling.release = held;
+            final PlannerClient client =
+                    PlannerClient.of(
+                            java.util.Map.of("XDG_RUNTIME_DIR", stalling.runtime().toString()),
+                            LimitFactors.DEFAULT,
+                            Tracing.NONE);
+            final Thread cancelling =
+                    Thread.ofVirtual()
+                            .start(
+                                    () -> {
+                                        try {
+                                            stalling.arrived.await();
+                                            cancellation.cancel();
+                                        } catch (InterruptedException ex) {
+                                            Thread.currentThread().interrupt();
+                                        }
+                                    });
+
+            final Planner.Unavailable ended =
+                    org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(
+                            java.time.Duration.ofSeconds(20),
+                            () ->
+                                    org.assertj.core.api.Assertions.catchThrowableOfType(
+                                            Planner.Unavailable.class,
+                                            () -> {
+                                                if (fetching) {
+                                                    client.fetch(
+                                                            new Planner.Request("GET", "/x", null),
+                                                            10,
+                                                            given ->
+                                                                    java.io.OutputStream
+                                                                            .nullOutputStream(),
+                                                            cancellation);
+                                                } else {
+                                                    client.attach(
+                                                            new Planner.Request("POST", "/x", null),
+                                                            1,
+                                                            new java.io.ByteArrayInputStream(
+                                                                    new byte[1]),
+                                                            cancellation);
+                                                }
+                                            }));
+
+            cancelling.join();
+            held.countDown();
+            assertThat(ended).as("the call ended with the cancel").isNotNull();
+        }
+    }
+
     // Harm: the person's board read or changed wrongly, a refusal of the planner's lost, or a
     // person's call sent where tasks are judged.
     @Test

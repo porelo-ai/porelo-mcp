@@ -8,6 +8,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Clock;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -306,17 +307,157 @@ class TaskPlannerTest {
                                         + "}}"));
     }
 
-    // Harm: every planner tool of a task gone because one operation carries a file.
+    // Harm: an agent in a task writes where the planner said no task may, or another format of a
+    // body silently changes what a task may do.
     @Test
-    void anOperationThatCarriesAFileIsNamedAndEveryOtherToolIsOffered() throws Exception {
-        List<Object> without = names(tools(session(Map.of("SignFor", keys.signFor()))));
+    void anOperationMarkedAsNotForATaskIsNeitherOfferedNorSentWhateverItsBody() throws Exception {
         planner.openApi = OpenApiToolsTest.withFiles();
-        List<Object> with = names(tools(session(Map.of("SignFor", keys.signFor()))));
+        List<List<String>> asked = new ArrayList<>();
+        McpSession session =
+                granted(
+                        (parameters, replies) -> {
+                            asked.add(
+                                    ((List<?>) parameters.get("operations"))
+                                            .stream()
+                                                    .map(
+                                                            each ->
+                                                                    (String)
+                                                                            ((Map<?, ?>) each)
+                                                                                    .get("name"))
+                                                    .toList());
+                            StandInDaemon.granting(name -> true).call(parameters, replies);
+                        });
 
-        assertThat(with).as("the tools beside it").contains("getStory").isEqualTo(without);
-        assertThat(errors.toString(StandardCharsets.UTF_8))
-                .contains("plantedTake is no tool: it carries a file")
-                .contains("plantedGive is no tool: it carries a file");
+        List<Object> offered = names(tools(session));
+        daemon.calls.clear();
+        planner.seen.clear();
+
+        assertThat(offered)
+                .as("the file operations without the mark, neither with it")
+                .contains("plantedTake", "plantedGive")
+                .doesNotContain("closedFile", "closedJson");
+        assertThat(asked)
+                .as("the grant is not asked about what is closed")
+                .isNotEmpty()
+                .allSatisfy(
+                        names ->
+                                assertThat(names)
+                                        .contains("plantedTake")
+                                        .doesNotContain("closedFile", "closedJson"));
+        for (Map.Entry<String, Map<String, Object>> each :
+                Map.<String, Map<String, Object>>of(
+                                "closedFile", Map.of("file", "a.txt"),
+                                "closedJson", Map.of("body", Map.of()))
+                        .entrySet()) {
+            Map<?, ?> refused = result(session.handle(call(1, each.getKey(), each.getValue())));
+            assertThat(refused.get("isError")).as("refused: %s", refused).isEqualTo(true);
+            assertThat(content(refused))
+                    .as("with the mark's own reason")
+                    .isEqualTo(
+                            Map.of(
+                                    "error",
+                                    "NotForAgents",
+                                    "parameters",
+                                    Map.of(
+                                            "operation",
+                                            each.getKey(),
+                                            "why",
+                                            "it is not allowed from a task")));
+        }
+        assertThat(daemon.calls).as("nothing was asked or signed").isEmpty();
+        assertThat(planner.seen).as("nothing was sent").isEmpty();
+    }
+
+    // Harm: a file of the host read for a task, whose container is not the host.
+    @Test
+    void aFileOperationWithoutTheMarkIsRefusedForWantOfAFolderAndNotAsClosed() throws Exception {
+        planner.openApi = OpenApiToolsTest.withFiles();
+        McpSession session = session(Map.of("SignFor", keys.signFor()));
+
+        Map<?, ?> refused =
+                result(session.handle(call(1, "plantedTake", Map.of("file", "pom.xml"))));
+
+        assertThat(content(refused)).containsEntry("error", WorkingFolder.FILE_REFUSED);
+        assertThat(planner.seen)
+                .as("no file was sent")
+                .noneMatch(seen -> seen.startsWith("tasks POST"));
+    }
+
+    // Harm: a file a task fetched arrives changed, or under a name nobody told the agent.
+    @Test
+    void aFetchedPictureIsShownAndAnyOtherFileIsHandedInUnderItsName() throws Exception {
+        planner.openApi = OpenApiToolsTest.withFiles();
+        List<Map<String, Object>> parts = new ArrayList<>();
+        McpSession session =
+                handingIn(
+                        (parameters, replies) -> {
+                            parts.add(parameters);
+                            replies.last(
+                                    Map.of(
+                                            "received",
+                                            parameters.get("bytes"),
+                                            "file",
+                                            Map.of("name", parameters.get("name"))));
+                        });
+        byte[] picture = PersonFiles.picture(70);
+        PersonFiles.gives(planner, picture, "image/png", "a.png");
+
+        Map<?, ?> shown = result(session.handle(call(1, "plantedGive", Map.of())));
+
+        assertThat(((List<?>) shown.get("content")).get(1))
+                .as("the picture: %s", shown)
+                .isEqualTo(
+                        Map.of(
+                                "type",
+                                "image",
+                                "mimeType",
+                                "image/png",
+                                "data",
+                                java.util.Base64.getEncoder().encodeToString(picture)));
+        assertThat(parts).as("a shown picture is not handed in").isEmpty();
+        for (String name : List.of("a.svg", "large.png")) {
+            boolean svg = name.endsWith("svg");
+            byte[] bytes = svg ? PersonFiles.bytes(100) : PersonFiles.picture(Image.MOST + 1);
+            PersonFiles.gives(planner, bytes, svg ? "image/svg+xml" : "image/png", name);
+            parts.clear();
+
+            Map<?, ?> written = result(session.handle(call(2, "plantedGive", Map.of())));
+
+            assertThat(content(written))
+                    .as("%s: %s", name, written)
+                    .containsEntry("path", "/porelo/files/" + name);
+            assertThat(parts.getFirst())
+                    .containsEntry("name", name)
+                    .containsEntry("from", PersonFiles.FROM);
+        }
+        assertThat(names(tools(session)))
+                .as("the daemon's call for a file is no tool")
+                .doesNotContain(TaskFiles.NAME);
+        assertThat(planner.callers).as("each fetch signed by the task").containsOnly(PRINCIPAL);
+    }
+
+    // Harm: an agent is not told why its file did not come, and tries again without end.
+    @ParameterizedTest
+    @ValueSource(strings = {"FileNameRefused", "FileTooLarge"})
+    void aRefusedHandInReachesTheAgentByName(String refusal) throws Exception {
+        planner.openApi = OpenApiToolsTest.withFiles();
+        McpSession session =
+                handingIn(
+                        (parameters, replies) -> {
+                            throw new CallFailed(refusal, Map.of("name", "a.zip"));
+                        });
+        PersonFiles.gives(planner, PersonFiles.bytes(10), "application/zip", "a.zip");
+
+        Map<?, ?> refused = result(session.handle(call(1, "plantedGive", Map.of())));
+
+        assertThat(refused.get("isError")).isEqualTo(true);
+        assertThat(content(refused))
+                .isEqualTo(Map.of("error", refusal, "parameters", Map.of("name", "a.zip")));
+    }
+
+    /** A task whose daemon takes a fetched file as the given method does. */
+    private McpSession handingIn(StandInDaemon.Method taking) throws Exception {
+        return session(Map.of("SignFor", keys.signFor(), TaskFiles.NAME, taking));
     }
 
     private static List<Object> names(List<Map<?, ?>> tools) {
@@ -338,7 +479,7 @@ class TaskPlannerTest {
                                         Map.of("story", "story-a", "project", "other"))));
 
         assertThat(tools)
-                .as("the daemon's tools and the planner's 50")
+                .as("the daemon's tools and the planner's 51")
                 .anyMatch(tool -> tool.get("name").equals("getStory"))
                 .anyMatch(tool -> tool.get("name").equals("Start"));
         java.util.Set<String> daemons =
@@ -348,8 +489,9 @@ class TaskPlannerTest {
         List<Map<?, ?>> planned =
                 tools.stream().filter(tool -> !daemons.contains(tool.get("name"))).toList();
         assertThat(planned)
-                .as("the planner's 50 operations whose path names a project")
-                .hasSize(50)
+                .as(
+                        "the planner's 51 operations whose path names a project and no mark closes to a task")
+                .hasSize(51)
                 .noneMatch(tool -> tool.get("name").equals("listPlans"));
         assertThat(planned)
                 .as("no planner tool's arguments name a project")
@@ -917,7 +1059,7 @@ class TaskPlannerTest {
         assertThat(question).as("asked for the planner").containsEntry("service", "planner");
         assertThat((List<Object>) question.get("operations"))
                 .as("each operation below a project, with its access")
-                .hasSize(50)
+                .hasSize(51)
                 .contains(
                         Map.of("name", "getStory", "kind", "tool", "access", "read"),
                         Map.of("name", "setStoryText", "kind", "tool", "access", "write"));
@@ -1320,6 +1462,7 @@ class TaskPlannerTest {
                         tracing),
                 signer,
                 new PlannerGrant(socket::ask),
+                Transfers.of(new TaskFiles(socket::ask), Duration.ofSeconds(10)),
                 lines,
                 described.errors());
     }

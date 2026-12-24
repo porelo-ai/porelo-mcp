@@ -86,8 +86,8 @@ by `porelod` alone; `porelo-mcp` passes every answer and refusal on as it came.
     other `x-` marks stay out of what an agent reads.
 - The marker is the operation's `x-mcp`: `true`, or `"false <reason>"` with a reason of 1 to 200 characters.
   - A call marked false is no tool and is left out without a word.
-  - `SignFor`, `Info` and the description itself are `porelo-mcp`'s own calls and never tools: one marked for agents all
-    the same is named on standard error.
+  - `SignFor`, `ToolsGranted`, `HandInFetched`, `Info` and the description itself are `porelo-mcp`'s own calls and never
+    tools: one marked for agents all the same is named on standard error.
   - A call with no marker or a malformed one is no tool either and is named on standard error, so a fault in the
     contract opens nothing.
   - The tools are read once per process; when the allowed set changes, `porelod` restarts it.
@@ -229,7 +229,7 @@ a client can tell which build it talks to.
   - Over stdio it runs beside the next messages, so its answer may come after theirs. The end of standard input ends
     every stream but waits for the answers of the calls answered once.
   - A cancelled call of `porelo-mcp planner` gets no answer, while its request to the planner runs on within the
-    planner request's own limit.
+    planner request's own limit, except the transfer of a [file](#files), which ends.
 - A stream that sends only on a change, such as `Watch`, ends only when the client sends `notifications/cancelled` for
   its request. `porelo-mcp` then closes that daemon connection and sends no answer, as MCP has it. What the stream sent
   is in its progress notifications.
@@ -279,7 +279,7 @@ holds the sockets' checks and the task form below. It reads no file of the plann
   | Request | Limit, times `services` |
   |---|---|
   | a read (`GET`), the run's `GET /run` among them | 30 seconds |
-  | a write (`POST`, `PUT`, `DELETE`) | 10 minutes |
+  | a write (`POST`, `PUT`, `DELETE`), and a file either way | 10 minutes |
 
 ## The person's planner's operations
 
@@ -287,9 +287,8 @@ holds the sockets' checks and the task form below. It reads no file of the plann
   operation marked `x-mcp: true` is one tool, named by its `operationId`, described by its group, its summary and its
   description; every other operation is no tool. An operation added to the planner and marked arrives as a tool
   without a change here.
-- An operation that carries a file, its body or its answer a schema of `format: binary` and not offered as JSON too, is
-  no tool although it is marked: it is left out, named on standard error, and every other tool stays offered, over stdio
-  and on a task's socket alike.
+- An operation whose body or answer is a schema of `format: binary` carries a file; see
+  [Files](#files). Its media type decides nothing.
 - The group is the operation's one tag in the description. MCP's tool list has no group of its own, so each tool's
   description opens with the line `Group: <tag>.`, over stdio and on a task's socket alike; `porelo-mcp` holds no list
   of groups.
@@ -325,6 +324,67 @@ holds the sockets' checks and the task form below. It reads no file of the plann
   A `401` on `planner.sock` is `NOT_ACCEPTED` at once. porelo-mcp never sends a request again itself, except a task's
   after a `401` to a planner started anew.
 
+## Files
+
+An operation of the planner whose body or answer is a schema of `format: binary` carries a file, unless JSON is offered
+beside it.
+
+- **A file as the body.** The tool takes `file`, a path relative to the working folder, in place of `body`; its bytes
+  are sent as `application/octet-stream` with their `Content-Length`, read as they are sent.
+- **A file as the answer.** The tool lists an object of `contentType`, `size` and `url`, with `path` for a written file and
+  `name` for a shown one:
+  - A PNG, JPEG, GIF or WebP whose `Content-Length` is at most 5,000,000 and whose first bytes are those of its type
+    comes back as an image beside a text with its name, type, size and address, and is written nowhere.
+  - Any other file is written: outside a task into `attachments` in the working folder, inside one through
+    `HandInFetched`.
+  - `contentType` is the type the planner declares; for a written file it is not checked against the content.
+  - `url` is the planner's `Content-Location` without query and fragment, since a tracker's query can carry a signature.
+    An attachment's id can name another file once the item was changed, so the tool's description has the agent compare
+    `url` with the attachment's own. `porelo-mcp` compares and refuses nothing.
+- **The name** is the one in `Content-Disposition`, `filename*` before `filename`, read strictly. Letters, digits, `.`,
+  `_` and `-` stay, everything else becomes `_`, and so does a leading `-`; it is cut to 100 characters and 254 bytes
+  with its extension kept. No space stays, since `porelod` types the name into the task's terminal, where words would
+  read as its own. A header without a readable name, an empty name and one that starts with a dot give `attachment` with
+  the extension of the type.
+- **The bounds.** A file has at most 25,000,000 bytes either way; which types and sizes the forge takes is the planner's
+  answer alone. At most two files are under way at once in one process; a third waits, at most as long as a write may
+  take, and is then refused with nothing sent. A cancel closes the connection of its transfer and keeps no file, but for
+  a last part already on its way to `porelod`.
+
+**The working folder** is the folder `porelo-mcp planner` was started in, held by its descriptor from then on, so a
+folder exchanged later leads nowhere else.
+
+- It is refused when it is `/`, the person's home folder or one above it, when that home folder, as the account or as
+  `HOME` names it, is not there, and when the kernel lacks `openat2`. Then both file tools refuse before anything is
+  sent, and every other tool works.
+- A path is refused before the kernel is asked when it is absolute or empty, holds a control character, or has a part
+  that is empty or starts with a dot. It is opened beneath the folder's descriptor, over no symbolic link, no magic link
+  and no mount.
+- What was opened must be a regular file with one name and at most 25,000,000 bytes, and is read by the same descriptor.
+- A fetched file lies in the subfolder `attachments` alone, never in the folder itself, since a stranger names it and a
+  build or an agent would take a `Makefile` or an `AGENTS.md` there as the project's own. The subfolder is made when it
+  is missing and opened with the same guard; when a link or a file has its name, the call is refused.
+- Its name there gets a leading `_`, so an agent, a build or a test run takes no `CLAUDE.md`, `conftest.py` or
+  `x_test.go` among them as the project's own. A Python name that ends in `_test.py` is not covered: a test run over the
+  whole folder still finds it.
+- It is written there under a random name `.porelo-mcp-<hex>` and moved to its own name without ever replacing one that
+  is there; when it fails, it is removed. Only a process ended by a signal in the middle can leave such a file.
+- `porelo-mcp`'s own refusals are `FileRefused` with `{"file", "why"}` and `FileExists` with `{"file"}`: the agent's own
+  path or the file's name and fixed words, never a path of the machine.
+
+**Inside a task** a fetched file goes to the task's own daemon socket with `HandInFetched`, `porelo-mcp`'s own call and
+never a tool, and the tool answers `/porelo/files/<name>`.
+
+- It is held in memory until it is whole, since the first part already names the SHA-256 of the whole file. The parts
+  have at most 2 MiB; each names the file, its size, its SHA-256, its offset and in `from` the planner's
+  `Content-Location` as it came.
+- One file is handed in after another, since the daemon takes one fetched file at a time from a task. One that broke off
+  keeps the others out as `HandInInProgress` until the daemon drops it, 10 minutes after its last part.
+- When `PartOutOfOrder` says that the daemon holds a beginning of the same file, it goes on from there, once. Every
+  other refusal, such as `FileNameRefused`, `FileTooLarge` or `HandInInProgress`, reaches the agent by its name; no
+  other name is tried.
+- A task has no working folder here, so a call that takes a file is refused as `FileRefused`.
+
 ## The planner on a task's socket
 
 - **The switch.** `serve` looks for the planner beside the daemon's tools only when the task's daemon socket describes
@@ -357,6 +417,11 @@ holds the sockets' checks and the task form below. It reads no file of the plann
 - **The project.** Only the planner's operations marked `x-mcp: true` that take a `project` path parameter are tools.
   `project` is left out of each tool's input, a call naming it is refused as `InvalidArgument`, and every call's path
   names the project of the principal, so a task never names another project.
+- **What is not for a task.** An operation the planner marks `x-porelo-task: "false <reason>"` is not offered on a
+  task's socket, and the grant is not asked about it. A call that names it all the same is the tool error `NotForAgents`
+  with `{"operation", "why"}`, the mark's reason, before anything is asked, signed or sent. Only the mark says so, never
+  what the operation carries. The mark has the form of `x-mcp`; any other refuses the description, and an operation
+  without it is open.
 - **What the task's grant allows.** Of these operations a task is offered only those its grant allows. `porelo-mcp`
   asks the task's daemon socket with `ToolsGranted` for the service `planner`, each operation with its name, the kind
   `tool` and its `x-mcp-access`, and offers what is answered of those it asked for. It reads no pattern and compares no

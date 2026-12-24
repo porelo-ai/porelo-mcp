@@ -353,25 +353,6 @@ class PlannerCommandTest {
         }
     }
 
-    // Harm: every planner tool of an agent gone because one operation carries a file.
-    @Test
-    void anOperationThatCarriesAFileIsNamedAndEveryOtherToolIsOffered() throws Exception {
-        try (StandInPlanner planner = new StandInPlanner(parent)) {
-            planner.openApi = description();
-            final Ran without = run(planner.runtime(), request(1, "tools/list", Map.of()));
-            planner.openApi = OpenApiToolsTest.withFiles();
-            final Ran with = run(planner.runtime(), request(1, "tools/list", Map.of()));
-
-            assertThat(StdioCommandTest.toolNames(with.answers.get(0)))
-                    .as("the tools beside it")
-                    .isNotEmpty()
-                    .isEqualTo(StdioCommandTest.toolNames(without.answers.get(0)));
-            assertThat(with.err)
-                    .contains("plantedTake is no tool: it carries a file")
-                    .contains("plantedGive is no tool: it carries a file");
-        }
-    }
-
     // Harm: a description that is no JSON ends the person's session instead of offering none.
     @Test
     void aDescriptionThatIsNoJsonOffersNoToolsAndSaysSo() throws Exception {
@@ -427,10 +408,7 @@ class PlannerCommandTest {
         assertThat(ran.code).as("ends with its input").isZero();
     }
 
-    /**
-     * The operation ids the fixture marks {@code x-mcp: true}, read from its JSON alone, but for
-     * those that carry a file.
-     */
+    /** The operation ids the fixture marks {@code x-mcp: true}, read from its JSON alone. */
     @SuppressWarnings("unchecked")
     static List<String> meant(String description) {
         final List<String> meant = new ArrayList<>();
@@ -445,7 +423,6 @@ class PlannerCommandTest {
             }
         }
         assertThat(meant).as("the fixture marks operations for agents").hasSize(53);
-        meant.removeAll(OpenApiToolsTest.WITH_A_FILE);
         return meant;
     }
 
@@ -488,8 +465,60 @@ class PlannerCommandTest {
      */
     @SuppressWarnings("unchecked")
     static Ran run(List<String> command, Path runtime, String... messages) throws Exception {
-        final ProcessBuilder builder = new ProcessBuilder(command);
+        return runIn(null, command, runtime, messages);
+    }
+
+    /** The same, started in a folder, or in this one when it is {@code null}. */
+    static Ran runIn(Path folder, List<String> command, Path runtime, String... messages)
+            throws Exception {
+        final Ran ran =
+                ranIn(folder, command, Map.of("XDG_RUNTIME_DIR", runtime.toString()), messages);
+        assertThat(ran.answers())
+                .as("one answer per request: %s", ran.err())
+                .hasSize(messages.length);
+        return ran;
+    }
+
+    /**
+     * Every line a command writes up to the answer to one request, its input open until then: a
+     * call that reports progress ends with the input.
+     */
+    @SuppressWarnings("unchecked")
+    static List<Map<String, Object>> linesUntilAnswered(
+            Path folder, List<String> command, Path runtime, String message) throws Exception {
+        final ProcessBuilder builder =
+                new ProcessBuilder(command)
+                        .directory(folder.toFile())
+                        .redirectError(ProcessBuilder.Redirect.INHERIT);
         builder.environment().put("XDG_RUNTIME_DIR", runtime.toString());
+        final Process process = builder.start();
+        final List<Map<String, Object>> lines = new ArrayList<>();
+        try (OutputStream in = process.getOutputStream();
+                var out = process.inputReader(StandardCharsets.UTF_8)) {
+            in.write((message + "\n").getBytes(StandardCharsets.UTF_8));
+            in.flush();
+            String line = "";
+            while (line != null && (lines.isEmpty() || !lines.getLast().containsKey("id"))) {
+                line = out.readLine();
+                if (line != null) {
+                    lines.add((Map<String, Object>) Json.parseDecimals(line));
+                }
+            }
+        } finally {
+            process.destroy();
+        }
+        return lines;
+    }
+
+    @SuppressWarnings("unchecked")
+    static Ran ranIn(
+            Path folder, List<String> command, Map<String, String> environment, String... messages)
+            throws Exception {
+        final ProcessBuilder builder = new ProcessBuilder(command);
+        if (folder != null) {
+            builder.directory(folder.toFile());
+        }
+        builder.environment().putAll(environment);
         final Process process = builder.start();
         try (OutputStream in = process.getOutputStream()) {
             for (final String message : messages) {
@@ -505,7 +534,6 @@ class PlannerCommandTest {
         for (final String line : out.lines().toList()) {
             answers.add((Map<String, Object>) Json.parseDecimals(line));
         }
-        assertThat(answers).as("one answer per request: %s", err).hasSize(messages.length);
         return new Ran(process.exitValue(), answers, err);
     }
 }

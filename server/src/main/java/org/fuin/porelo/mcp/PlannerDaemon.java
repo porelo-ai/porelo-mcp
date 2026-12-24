@@ -5,6 +5,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.StringJoiner;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 import org.fuin.porelo.contracts.base.Json;
 import org.fuin.porelo.contracts.base.JsonException;
@@ -22,8 +23,17 @@ final class PlannerDaemon implements Daemon {
 
     private final @Nullable Supplier<@Nullable String> project;
 
-    PlannerDaemon(Planner planner, OpenApiTools.Description description) {
-        this(planner, description, null);
+    private final Transfers transfers;
+
+    /**
+     * Forwards the operations of a description, the project of each call named by the agent.
+     *
+     * @param planner The planner.
+     * @param description Its operations.
+     * @param transfers Carries the files.
+     */
+    PlannerDaemon(Planner planner, OpenApiTools.Description description, Transfers transfers) {
+        this(planner, description, transfers, null);
     }
 
     /**
@@ -32,14 +42,17 @@ final class PlannerDaemon implements Daemon {
      *
      * @param planner The planner.
      * @param description Its operations.
+     * @param transfers Carries the files.
      * @param project The project every call names, or {@code null} to take it from the agent; it
      *     gives {@code null} while the project is not known.
      */
     PlannerDaemon(
             Planner planner,
             OpenApiTools.Description description,
+            Transfers transfers,
             @Nullable Supplier<@Nullable String> project) {
         this.planner = planner;
+        this.transfers = transfers;
         this.project = project;
         for (final OpenApiTools.Operation operation : description.operations()) {
             if (operations.put(operation.id(), operation) != null) {
@@ -53,10 +66,18 @@ final class PlannerDaemon implements Daemon {
      *
      * @param method The operationId.
      * @param parameters The MCP arguments.
-     * @return An object reply, wrapping non-object bodies under {@code result}.
+     * @return An object reply, wrapping non-object bodies under {@code result}; a small picture
+     *     stands in it as an {@link Image}.
      */
     @Override
     public Map<String, Object> call(String method, Map<String, Object> parameters) {
+        return call(method, parameters, new Cancellation());
+    }
+
+    /** As {@link #call(String, Map)}; a cancel ends the transfer of a file. */
+    @Override
+    public Map<String, Object> call(
+            String method, Map<String, Object> parameters, Cancellation cancellation) {
         final OpenApiTools.Operation operation = operations.get(method);
         if (operation == null) {
             throw invalid("method", "Unknown operationId: " + method);
@@ -64,7 +85,20 @@ final class PlannerDaemon implements Daemon {
         final Planner.Request request = request(operation, filled(parameters));
         final Planner.Answer answer;
         try {
-            answer = planner.call(request);
+            if (operation.body() == OpenApiTools.Body.FILE) {
+                if (!(parameters.get(OpenApiTools.FILE) instanceof String file)) {
+                    throw invalid(OpenApiTools.FILE, "Expected a string");
+                }
+                answer = transfers.attach(planner, request, file, cancellation);
+            } else if (operation.answersFile()) {
+                final Transfers.Fetched fetched = transfers.fetch(planner, request, cancellation);
+                if (!fetched.reply().isEmpty()) {
+                    return fetched.reply();
+                }
+                answer = fetched.answer();
+            } else {
+                answer = planner.call(request);
+            }
         } catch (Planner.Unavailable ex) {
             throw new CallFailed(ex.reason() + ": " + ex.getMessage(), ex);
         } catch (IllegalArgumentException ex) {
@@ -100,6 +134,17 @@ final class PlannerDaemon implements Daemon {
         return wrapped;
     }
 
+    @Override
+    public Map<String, Object> stream(
+            String method,
+            Map<String, Object> parameters,
+            Consumer<Map<String, Object>> each,
+            Cancellation cancellation) {
+        final Map<String, Object> reply = call(method, parameters, cancellation);
+        each.accept(reply);
+        return reply;
+    }
+
     /** The agent's arguments, with the project filled in when the caller fixes it. */
     private Map<String, Object> filled(Map<String, Object> parameters) {
         if (project == null) {
@@ -125,7 +170,9 @@ final class PlannerDaemon implements Daemon {
         for (final String name : arguments.keySet()) {
             if (!operation.pathArguments().contains(name)
                     && !operation.queryArguments().contains(name)
-                    && !(operation.body() && name.equals("body"))) {
+                    && !(operation.body() == OpenApiTools.Body.JSON && name.equals("body"))
+                    && !(operation.body() == OpenApiTools.Body.FILE
+                            && name.equals(OpenApiTools.FILE))) {
                 throw invalid(name, "Unknown argument");
             }
         }
@@ -161,7 +208,7 @@ final class PlannerDaemon implements Daemon {
         return new Planner.Request(
                 operation.method(),
                 target,
-                operation.body() && arguments.containsKey("body")
+                operation.body() == OpenApiTools.Body.JSON && arguments.containsKey("body")
                         ? Json.write(arguments.get("body"))
                         : null,
                 operation.path());

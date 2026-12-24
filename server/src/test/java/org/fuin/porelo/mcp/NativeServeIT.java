@@ -387,7 +387,7 @@ class NativeServeIT {
         return names;
     }
 
-    private static String executable() {
+    static String executable() {
         return System.getProperty("mcp.executable");
     }
 

@@ -25,7 +25,10 @@ class PlannerDaemonTest {
     void aRealPathAndQueryOperationReachesItsDeclaredTarget() throws Exception {
         FakePlanner planner = new FakePlanner();
         PlannerDaemon daemon =
-                new PlannerDaemon(planner, OpenApiTools.of(Json.write(OpenApiToolsTest.fixture())));
+                new PlannerDaemon(
+                        planner,
+                        OpenApiTools.of(Json.write(OpenApiToolsTest.fixture())),
+                        TransfersTest.noFolder());
         daemon.call("searchItems", Map.of("project", "sample", "words", List.of("one two", "a&b")));
         assertThat(planner.requests)
                 .as("the real search operation's REST request")
@@ -41,7 +44,10 @@ class PlannerDaemonTest {
     void aPagedFilteredReadSendsItsCursorAndEachFilterValue() throws Exception {
         FakePlanner planner = new FakePlanner();
         PlannerDaemon daemon =
-                new PlannerDaemon(planner, OpenApiTools.of(Json.write(OpenApiToolsTest.fixture())));
+                new PlannerDaemon(
+                        planner,
+                        OpenApiTools.of(Json.write(OpenApiToolsTest.fixture())),
+                        TransfersTest.noFolder());
         daemon.call(
                 "getOutline",
                 Map.of(
@@ -98,7 +104,10 @@ class PlannerDaemonTest {
                         OpenApiToolsTest.parameter("a b", "query", false, "string"),
                         OpenApiToolsTest.parameter("second", "query", false, "integer")));
         PlannerDaemon daemon =
-                new PlannerDaemon(planner, OpenApiTools.of(OpenApiToolsTest.document(operation)));
+                new PlannerDaemon(
+                        planner,
+                        OpenApiTools.of(OpenApiToolsTest.document(operation)),
+                        TransfersTest.noFolder());
         daemon.call("read", Map.of("second", 7, "a b", "&=+?#"));
         assertThat(planner.requests)
                 .as("declared order and escaped delimiters")
@@ -350,7 +359,10 @@ class PlannerDaemonTest {
     void anExcludedOperationCannotBeDispatched() throws Exception {
         FakePlanner planner = new FakePlanner();
         PlannerDaemon daemon =
-                new PlannerDaemon(planner, OpenApiTools.of(Json.write(OpenApiToolsTest.fixture())));
+                new PlannerDaemon(
+                        planner,
+                        OpenApiTools.of(Json.write(OpenApiToolsTest.fixture())),
+                        TransfersTest.noFolder());
         assertThatThrownBy(() -> daemon.call("getRun", Map.of()))
                 .as("only offered operations can be called")
                 .isInstanceOf(CallFailed.class);
@@ -565,7 +577,10 @@ class PlannerDaemonTest {
     }
 
     private static PlannerDaemon real(FakePlanner planner) throws Exception {
-        return new PlannerDaemon(planner, OpenApiTools.of(Json.write(OpenApiToolsTest.fixture())));
+        return new PlannerDaemon(
+                planner,
+                OpenApiTools.of(Json.write(OpenApiToolsTest.fixture())),
+                TransfersTest.noFolder());
     }
 
     private static void invalid(PlannerDaemon daemon, Map<String, Object> args, String argument) {
@@ -601,7 +616,7 @@ class PlannerDaemonTest {
                                 "3.1.0",
                                 "paths",
                                 Map.of("/things/{id}", Map.of("post", operation))));
-        return new PlannerDaemon(planner, OpenApiTools.of(json));
+        return new PlannerDaemon(planner, OpenApiTools.of(json), TransfersTest.noFolder());
     }
 
     private static final class FakePlanner implements Planner {
@@ -613,6 +628,17 @@ class PlannerDaemonTest {
         @Override
         public String openApi() {
             throw new UnsupportedOperationException("The description is supplied separately");
+        }
+
+        @Override
+        public Answer attach(
+                Request request, long length, InputStream content, Cancellation cancellation) {
+            throw new UnsupportedOperationException("No file is expected");
+        }
+
+        @Override
+        public Answer fetch(Request request, long most, Sink sink, Cancellation cancellation) {
+            throw new UnsupportedOperationException("No file is expected");
         }
 
         @Override
