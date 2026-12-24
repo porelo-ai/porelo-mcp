@@ -44,6 +44,7 @@ final class PlannerCommand {
                 };
         try {
             final OpenApiTools.Description description = OpenApiTools.of(client.openApi());
+            description.sayLeftOut(err);
             tools = description.tools();
             refusals = description.refusals();
             daemon = new PlannerDaemon(client, description);

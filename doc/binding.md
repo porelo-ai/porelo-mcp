@@ -287,6 +287,9 @@ holds the sockets' checks and the task form below. It reads no file of the plann
   operation marked `x-mcp: true` is one tool, named by its `operationId`, described by its group, its summary and its
   description; every other operation is no tool. An operation added to the planner and marked arrives as a tool
   without a change here.
+- An operation that carries a file, its body or its answer a schema of `format: binary` and not offered as JSON too, is
+  no tool although it is marked: it is left out, named on standard error, and every other tool stays offered, over stdio
+  and on a task's socket alike.
 - The group is the operation's one tag in the description. MCP's tool list has no group of its own, so each tool's
   description opens with the line `Group: <tag>.`, over stdio and on a task's socket alike; `porelo-mcp` holds no list
   of groups.

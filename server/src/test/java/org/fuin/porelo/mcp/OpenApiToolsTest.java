@@ -20,6 +20,9 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 class OpenApiToolsTest {
 
+    /** The planner's operations marked for agents that carry a file, and so are no tools. */
+    static final List<String> WITH_A_FILE = List.of("attachFile", "fetchAttachment");
+
     // Harm: an excluded operation becomes callable, or an allowed operation disappears.
     @Test
     void theToolListContainsExactlyTheAllowedOperationsOfTheRealDescription() throws Exception {
@@ -33,8 +36,10 @@ class OpenApiToolsTest {
                 }
             }
         }
-        assertThat(allowed).as("the real description's allowed reference set").hasSize(50);
+        assertThat(allowed).as("the real description's allowed reference set").hasSize(53);
         OpenApiTools.Description described = OpenApiTools.of(Json.write(fixture));
+        assertThat(described.leftOut()).as("what carries a file").isEqualTo(WITH_A_FILE);
+        allowed.removeAll(WITH_A_FILE);
         McpSession session = new McpSession(described.tools(), (method, args) -> Map.of(), "0");
         Map<String, Object> reply =
                 object(
@@ -78,7 +83,7 @@ class OpenApiToolsTest {
 
         OpenApiTools.Description read = OpenApiTools.of(Json.write(fixture));
 
-        assertThat(read.tools()).as("the fixture's tools").hasSize(50);
+        assertThat(read.tools()).as("the fixture's tools").hasSize(51);
         assertThat(read.refusals()).as("and its refusals' names").contains("NoSuchStory");
     }
 
@@ -90,7 +95,7 @@ class OpenApiToolsTest {
         assertThat(OpenApiTools.of(Json.write(fixture)).tools())
                 .as("a future marked operation")
                 .extracting(Tool::name)
-                .hasSize(51)
+                .hasSize(52)
                 .contains("future");
     }
 
@@ -105,9 +110,9 @@ class OpenApiToolsTest {
 
         assertThat(fixed.tools())
                 .as(
-                        "the fixture's 49 operations under /projects/{project}, neither /plans nor /future")
+                        "the fixture's 50 operations under /projects/{project}, neither /plans nor /future")
                 .extracting(Tool::name)
-                .hasSize(49)
+                .hasSize(50)
                 .doesNotContain("future", "listPlans");
         assertThat(fixed.tools())
                 .as("no input names the project")
@@ -182,6 +187,9 @@ class OpenApiToolsTest {
                                     return;
                                 }
                                 String name = (String) operation.get("operationId");
+                                if (WITH_A_FILE.contains(name)) {
+                                    return;
+                                }
                                 if (List.of("tracker").equals(operation.get("tags"))
                                         && !savesNothing.contains(name)) {
                                     saving.add(name);
@@ -398,6 +406,59 @@ class OpenApiToolsTest {
                 .as("a bounded refusal, not a StackOverflowError")
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("reference depth");
+    }
+
+    // Harm: every planner tool of an agent gone because one operation carries a file.
+    @Test
+    void anOperationThatCarriesAFileIsLeftOutAndTakesNoOtherToolAway() throws Exception {
+        OpenApiTools.Description read = OpenApiTools.of(withFiles());
+
+        assertThat(read.tools())
+                .as("every other tool")
+                .isEqualTo(OpenApiTools.of(Json.write(fixture())).tools());
+        assertThat(read.leftOut()).as("what is left out").contains("plantedTake", "plantedGive");
+    }
+
+    // Harm: every planner tool gone because a schema that only had to be looked at is a boolean or
+    // leads nowhere, or a tool gone that is offered as JSON beside its file.
+    @Test
+    void lookingForAFileRefusesNoAnswerThatWasTakenBefore() throws Exception {
+        Map<String, Object> any = operation("any");
+        any.put("responses", Map.of("200", response(Map.of("$ref", "#/components/schemas/Any"))));
+        Map<String, Object> text = operation("text");
+        text.put("responses", answering("text/plain", Map.of("$ref", "#/components/no")));
+        Map<String, Object> both = operation("both");
+        both.put(
+                "responses",
+                Map.of(
+                        "200",
+                        Map.of(
+                                "content",
+                                Map.of(
+                                        "application/json",
+                                        Map.of("schema", Map.of("type", "object")),
+                                        "application/zip",
+                                        Map.of("schema", Map.of("format", "binary"))))));
+
+        OpenApiTools.Description read =
+                OpenApiTools.of(
+                        Json.write(
+                                Map.of(
+                                        "openapi",
+                                        "3.1.0",
+                                        "components",
+                                        Map.of("schemas", Map.of("Any", true)),
+                                        "paths",
+                                        Map.of(
+                                                "/any", Map.of("get", any),
+                                                "/text", Map.of("get", text),
+                                                "/both", Map.of("get", both)))));
+
+        assertThat(read.tools()).extracting(Tool::name).containsOnly("any", "text", "both");
+    }
+
+    private static Map<String, Object> answering(String type, Map<String, Object> schema) {
+        return Map.of("200", Map.of("content", Map.of(type, Map.of("schema", schema))));
     }
 
     // Harm: a call sent in another serialization than the planner reads, or without its body.
@@ -1042,6 +1103,30 @@ class OpenApiToolsTest {
                 name + " words",
                 "schema",
                 Map.of("type", type));
+    }
+
+    /** The real description with one operation that takes a file and one that answers one. */
+    static String withFiles() throws Exception {
+        Map<String, Object> root = new LinkedHashMap<>(fixture());
+        Map<String, Object> paths = new LinkedHashMap<>(object(root.get("paths")));
+        Map<String, Object> file = Map.of("schema", Map.of("type", "string", "format", "binary"));
+        Map<String, Object> taking = operation("plantedTake");
+        taking.put("requestBody", Map.of("content", Map.of("application/octet-stream", file)));
+        Map<String, Object> giving = operation("plantedGive");
+        Map<String, Object> components = new LinkedHashMap<>(object(root.get("components")));
+        Map<String, Object> schemas = new LinkedHashMap<>(object(components.get("schemas")));
+        schemas.put("PlantedFile", file.get("schema"));
+        components.put("schemas", schemas);
+        root.put("components", components);
+        giving.put(
+                "responses", answering("*/*", Map.of("$ref", "#/components/schemas/PlantedFile")));
+        Map<String, Object> project =
+                Map.of("parameters", List.of(parameter("project", "path", true, "string")));
+        taking.putAll(project);
+        giving.putAll(project);
+        paths.put("/projects/{project}/planted", Map.of("post", taking, "get", giving));
+        root.put("paths", paths);
+        return Json.write(root);
     }
 
     private static Map<String, Object> response(Map<String, Object> schema) {

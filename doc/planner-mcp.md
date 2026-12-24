@@ -696,6 +696,7 @@ These tools read and change issues and stories.
 | `setBlockedBy` | Set the list of issues blocking an issue. |
 | `setIssueText` | Update an issue's title, named text parts, and topic and platform labels. |
 | `comment` | Post a comment on an issue. |
+| `removeAttachment` | Take an attachment's line out of an issue's or a story's text; the file stays at the tracker. |
 | `setPriority` | Set a story's priority. |
 | `previewCorrection` | Preview what a warning's correction would change without saving. |
 | `saveCorrection` | Save a previewed warning correction after confirmation. |

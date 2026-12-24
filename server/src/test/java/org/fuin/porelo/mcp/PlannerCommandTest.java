@@ -353,6 +353,25 @@ class PlannerCommandTest {
         }
     }
 
+    // Harm: every planner tool of an agent gone because one operation carries a file.
+    @Test
+    void anOperationThatCarriesAFileIsNamedAndEveryOtherToolIsOffered() throws Exception {
+        try (StandInPlanner planner = new StandInPlanner(parent)) {
+            planner.openApi = description();
+            final Ran without = run(planner.runtime(), request(1, "tools/list", Map.of()));
+            planner.openApi = OpenApiToolsTest.withFiles();
+            final Ran with = run(planner.runtime(), request(1, "tools/list", Map.of()));
+
+            assertThat(StdioCommandTest.toolNames(with.answers.get(0)))
+                    .as("the tools beside it")
+                    .isNotEmpty()
+                    .isEqualTo(StdioCommandTest.toolNames(without.answers.get(0)));
+            assertThat(with.err)
+                    .contains("plantedTake is no tool: it carries a file")
+                    .contains("plantedGive is no tool: it carries a file");
+        }
+    }
+
     // Harm: a description that is no JSON ends the person's session instead of offering none.
     @Test
     void aDescriptionThatIsNoJsonOffersNoToolsAndSaysSo() throws Exception {
@@ -408,7 +427,10 @@ class PlannerCommandTest {
         assertThat(ran.code).as("ends with its input").isZero();
     }
 
-    /** The operation ids the fixture marks {@code x-mcp: true}, read from its JSON alone. */
+    /**
+     * The operation ids the fixture marks {@code x-mcp: true}, read from its JSON alone, but for
+     * those that carry a file.
+     */
     @SuppressWarnings("unchecked")
     static List<String> meant(String description) {
         final List<String> meant = new ArrayList<>();
@@ -422,7 +444,8 @@ class PlannerCommandTest {
                 }
             }
         }
-        assertThat(meant).as("the fixture marks operations for agents").hasSize(50);
+        assertThat(meant).as("the fixture marks operations for agents").hasSize(53);
+        meant.removeAll(OpenApiToolsTest.WITH_A_FILE);
         return meant;
     }
 

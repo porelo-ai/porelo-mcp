@@ -12,6 +12,7 @@ import java.util.Map;
 import java.util.TreeMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import org.fuin.porelo.contracts.base.Json;
 import org.junit.jupiter.api.Test;
 
 class PlannerPageTest {
@@ -30,33 +31,37 @@ class PlannerPageTest {
     // Harm: an agent reading the page misses a tool the planner offers, looks for one it does not,
     // or takes a tool that touches a plan for one that only touches issues.
     @Test
-    void eachGroupsToolTableNamesTheOperationsThePinnedPlannerMarksForAgentsInThatGroup()
-            throws Exception {
-        Map<String, List<String>> marked = markedOperations();
-        assertThat(marked).as("the pinned description's groups").hasSizeGreaterThan(1);
+    void eachGroupsToolTableNamesTheToolsOfThePlannerInThatGroup() throws Exception {
+        Map<String, List<String>> offered = offeredOperations();
+        assertThat(offered).as("the description's groups").hasSizeGreaterThan(1);
 
         assertThat(tables(Files.readAllLines(PAGE, StandardCharsets.UTF_8)))
-                .as("tools by group in %s against the pinned x-mcp operations", PAGE)
-                .isEqualTo(marked);
+                .as("tools by group in %s against the tools offered", PAGE)
+                .isEqualTo(offered);
     }
 
-    /** The marked operations of each group, sorted by name. */
-    private static Map<String, List<String>> markedOperations() throws Exception {
-        Map<String, List<String>> marked = new TreeMap<>();
+    /** The operations offered as tools in each group, sorted by name. */
+    private static Map<String, List<String>> offeredOperations() throws Exception {
+        List<String> tools =
+                OpenApiTools.of(Json.write(OpenApiToolsTest.fixture())).tools().stream()
+                        .map(Tool::name)
+                        .toList();
+        Map<String, List<String>> offered = new TreeMap<>();
         for (Object path :
                 OpenApiToolsTest.object(OpenApiToolsTest.fixture().get("paths")).values()) {
             for (Object value : OpenApiToolsTest.object(path).values()) {
                 if (value instanceof Map<?, ?> operation
-                        && Boolean.TRUE.equals(operation.get("x-mcp"))) {
-                    marked.computeIfAbsent(
+                        && operation.get("operationId") instanceof String id
+                        && tools.contains(id)) {
+                    offered.computeIfAbsent(
                                     (String) ((List<?>) operation.get("tags")).getFirst(),
                                     group -> new ArrayList<>())
-                            .add((String) operation.get("operationId"));
+                            .add(id);
                 }
             }
         }
-        marked.values().forEach(Collections::sort);
-        return marked;
+        offered.values().forEach(Collections::sort);
+        return offered;
     }
 
     /** The rows of each group's table, sorted by name; a table outside a group fails. */

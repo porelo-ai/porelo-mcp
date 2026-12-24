@@ -294,6 +294,7 @@ final class TaskTools implements Toolbox {
                             description.refusals(),
                             new PlannerDaemon(planner, description, signer::project));
             loaded = read;
+            description.sayLeftOut(err);
             succeeded();
             return read;
         } catch (Planner.Unavailable ex) {

@@ -34,6 +34,8 @@ final class OpenApiTools {
     private static final Set<String> OWN =
             Set.of(INFO, DESCRIPTION, TaskSigner.NAME, PlannerGrant.NAME);
 
+    private static final String APPLICATION_JSON = "application/json";
+
     private static final String EVENTS = "text/event-stream";
 
     private static final Set<String> SCHEMA_MAPS =
@@ -91,13 +93,29 @@ final class OpenApiTools {
 
     /**
      * The tools, the REST operations to which their calls are forwarded, and the names the
-     * description gives in the words of its answers.
+     * description gives in the words of its answers. {@code leftOut} names the operations marked
+     * for agents that are no tools because they carry a file.
      */
-    record Description(List<Tool> tools, List<Operation> operations, Set<String> refusals) {
+    record Description(
+            List<Tool> tools,
+            List<Operation> operations,
+            Set<String> refusals,
+            List<String> leftOut) {
         Description {
             refusals = Set.copyOf(refusals);
             tools = List.copyOf(tools);
             operations = List.copyOf(operations);
+            leftOut = List.copyOf(leftOut);
+        }
+
+        /** Names each operation left out. */
+        void sayLeftOut(Lines err) {
+            leftOut.forEach(
+                    id ->
+                            err.say(
+                                    "porelo-mcp: " + id + " is no tool: it carries a file",
+                                    "porelo-mcp: an operation of the planner that carries a file"
+                                            + " is no tool"));
         }
 
         /**
@@ -158,7 +176,7 @@ final class OpenApiTools {
                                 required,
                                 operation.access()));
             }
-            return new Description(kept, routed, refusals);
+            return new Description(kept, routed, refusals, leftOut);
         }
     }
 
@@ -199,7 +217,14 @@ final class OpenApiTools {
         return reader.readDaemon(err);
     }
 
-    /** Reads and bounds a description, refusing ambiguous operation names or visibility. */
+    /**
+     * Reads and bounds the planner's description, refusing ambiguous operation names or visibility.
+     * An operation whose body or answer is a file is left out, since no tool carries one.
+     *
+     * @param openApiJson The document as the planner serves it.
+     * @return The tools and what calling them needs.
+     * @throws IllegalArgumentException When it is no OpenAPI 3.1 document that can be offered.
+     */
     static Description of(String openApiJson) {
         return new OpenApiTools(parsed(openApiJson)).read();
     }
@@ -406,6 +431,7 @@ final class OpenApiTools {
     private Description read() {
         final List<Tool> tools = new ArrayList<>();
         final List<Operation> operations = new ArrayList<>();
+        final List<String> leftOut = new ArrayList<>();
         final Set<String> ids = new HashSet<>();
         long size = 0;
         for (final var path : object(document.get("paths"), "OpenAPI paths").entrySet()) {
@@ -435,6 +461,10 @@ final class OpenApiTools {
                 if (!Boolean.TRUE.equals(marker)) {
                     throw new IllegalArgumentException("Invalid x-mcp for " + id);
                 }
+                if (carriesFile(operation)) {
+                    leftOut.add(id);
+                    continue;
+                }
                 final Tool tool =
                         tool(id, item, operation, path.getKey(), entry.getKey(), operations);
                 size += Json.write(tool.listed()).length();
@@ -445,7 +475,7 @@ final class OpenApiTools {
                 tools.add(tool);
             }
         }
-        return new Description(tools, operations, refusals());
+        return new Description(tools, operations, refusals(), leftOut);
     }
 
     private Tool tool(
@@ -674,16 +704,45 @@ final class OpenApiTools {
         return Boolean.FALSE.equals(current);
     }
 
+    /** Whether an operation's body or its answer is a file. */
+    private boolean carriesFile(Map<String, Object> operation) {
+        final @Nullable String first = success(operation);
+        return (operation.containsKey("requestBody")
+                        && isFile(dereference(operation.get("requestBody"))))
+                || (first != null
+                        && isFile(
+                                dereference(
+                                        object(operation.get("responses"), "responses")
+                                                .get(first))));
+    }
+
+    /**
+     * Whether a body or an answer is a file: by its schema's format, never by its media type. One
+     * that is offered as JSON too is taken as JSON.
+     */
+    private boolean isFile(Map<String, Object> holder) {
+        return holder.get("content") instanceof Map<?, ?> content
+                && !content.containsKey(APPLICATION_JSON)
+                && content.values().stream()
+                        .anyMatch(
+                                each ->
+                                        each instanceof Map<?, ?> media
+                                                && "binary"
+                                                        .equals(
+                                                                members(media.get("schema"))
+                                                                        .get("format")));
+    }
+
     private static @Nullable Object jsonSchema(Map<String, Object> holder) {
         if (!holder.containsKey("content")) {
             return null;
         }
         final Map<String, Object> content = object(holder.get("content"), "content");
-        if (!content.containsKey("application/json")) {
+        if (!content.containsKey(APPLICATION_JSON)) {
             return null;
         }
         return schema(
-                object(content.get("application/json"), "application/json")
+                object(content.get(APPLICATION_JSON), APPLICATION_JSON)
                         .getOrDefault("schema", Map.of()));
     }
 
