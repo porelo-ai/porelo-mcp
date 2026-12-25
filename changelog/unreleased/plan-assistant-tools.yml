@@ -1,0 +1,2 @@
+title: 'Offer the planner''s two writes for a running plan''s assistant, a task whose role holds the right `plan`, as tools: `changePlanInputs` changes one input of its plan, and `splitStory` splits a story of the plan into new issues. Each call gives its reason. Setting a plan''s inputs as the person does stays the person''s.'
+type: added

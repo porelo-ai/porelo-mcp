@@ -361,7 +361,8 @@ answer:
 The same key with any other content, or from another caller, is the planner's refusal `RequestKeyReused` with status
 409, and nothing is written. So is a key whose save the planner no longer keeps; then the agent reads the board before
 it sends anything again. `confirm` is content too, so a call sent again with it takes a new key. A save that
-carried no key and whose answer was lost is not sent again before the agent has read what the board holds.
+carried no key and whose answer was lost is not sent again before the agent has read what the board holds. The four
+writes to a running plan take no key and are sent again as they were, as [their group](#group-plan) says.
 
 When the planner cannot read or write its own files for the saves, a call that needs them is refused as
 `SavesUnavailable` with status 503. Its `reason` says why, and `nothingSaved` tells the agent how to go on:
@@ -434,7 +435,8 @@ A plan is the planner's own object over a project's running work: its bounds, it
 forecast ends, the placements of their issues and every change as an event. A project may run several plans at once,
 each with an id of its own. A plan begins as a draft, the issues chosen for it, and starts when the draft is released.
 An agent reads all of it; making, changing and releasing a draft, setting a plan's inputs and ending a plan stay
-yours, in the Porelo window, and are no tools.
+yours, in the Porelo window, and are no tools. Only a running plan's assistant changes single inputs of its own plan,
+with `changePlanInputs`.
 
 Plans need the Matrix homeserver on the machine the planner runs on. You ask your agent: "Show me the plan of project
 `example`, where the work of the agent `Core` is placed, and what changed since revision 1."
@@ -752,10 +754,12 @@ These tools read and change issues and stories.
 
 ### Group `plan`
 
-These tools read plans, runs and the work rules. `proposeStoryWork` and `previewPlan` only preview. Only two change
-anything, `answerNeedsYou` and `reportTask`, and both are for a running plan's deputy: a task that may decide for its
-plan. A story and an issue name no run in their own answers: `getStoryWork` reads a story's run, `getIssueWork` an
-issue's work, and `getProjectWork` both for the whole project.
+These tools read plans, runs and the work rules. `proposeStoryWork` and `previewPlan` only preview. Only four change
+anything, all in a running plan. `answerNeedsYou` and `reportTask` are for the plan's deputy, a task of the plan with
+the right `decide`; `changePlanInputs` and `splitStory` are for its assistant, a task of the plan with the right
+`plan`. When the answer to one of the four is lost, the agent sends the same call again with the same `seen`: it
+counts once, and the planner answers what became of the first. A story and an issue name no run in their own answers:
+`getStoryWork` reads a story's run, `getIssueWork` an issue's work, and `getProjectWork` both for the whole project.
 
 | Tool | What it does |
 |---|---|
@@ -778,3 +782,5 @@ issue's work, and `getProjectWork` both for the whole project.
 | `getPlanWatch` | Read what a plan's watch sees: the tasks at work, and those stalled, over their rounds or refused at the start. |
 | `answerNeedsYou` | Answer, as the plan's deputy, an item that asks the person, with a reason. |
 | `reportTask` | Report, as the plan's deputy, a task that is stalled, over its rounds or breaks a rule; the task is stopped or the person asked. |
+| `changePlanInputs` | Change, as the plan's assistant, one input with a reason: what is left of an issue, a blocker for this plan alone, a lane's sub-agents or the WIP limit. |
+| `splitStory` | Split, as the plan's assistant, a story of the plan into new issues within the bound the person set for it. |

@@ -10,9 +10,11 @@ import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Supplier;
+import org.assertj.core.api.InstanceOfAssertFactories;
 import org.fuin.porelo.contracts.base.Json;
 import org.fuin.porelo.planner.client.PlannerSignature;
 import org.fuin.porelo.planner.client.PlannerSockets;
@@ -23,6 +25,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 /**
@@ -307,6 +310,45 @@ class TaskPlannerTest {
                                         + "}}"));
     }
 
+    // Harm: a plan's assistant without its two writes, a write that reaches another plan or call
+    // than the one named, or an agent that sets a plan's inputs as only the person may.
+    @ParameterizedTest
+    @CsvSource(
+            delimiter = '|',
+            value = {
+                "changePlanInputs | | /inputs | {\"change\":{\"remainingEstimate\":{\"issue\":\"EX3\","
+                        + "\"minutes\":30}},\"reason\":\"Half is done\",\"seen\":{\"revision\":7}}",
+                "splitStory | story-a | /stories/story-a/split | {\"issues\":[{\"title\":\"Retry once\","
+                        + "\"mustBeTrue\":\"A call is sent again once.\",\"estimateMinutes\":20,"
+                        + "\"repository\":\"app\"}],\"reason\":\"Two parts\",\"seen\":{\"revision\":7}}"
+            })
+    void aPlansAssistantWritesToThePlanItNamesAndNoAgentSetsInputsAsThePersonDoes(
+            String tool, String story, String target, String body) throws Exception {
+        McpSession session = session(Map.of("SignFor", keys.signFor()));
+        List<String> names =
+                tools(session).stream().map(each -> (String) each.get("name")).toList();
+        Map<String, Object> arguments = new LinkedHashMap<>();
+        arguments.put("plan", "plan-20261210-1");
+        if (story != null) {
+            arguments.put("story", story);
+        }
+        arguments.put("body", Json.parseDecimals(body));
+
+        Map<?, ?> answer = result(session.handle(call(1, tool, arguments)));
+
+        assertThat(names)
+                .as("the assistant's writes are tools, the person's is none")
+                .contains("changePlanInputs", "splitStory")
+                .doesNotContain("setPlanInputs");
+        assertThat(answer.get("isError")).as("answered: %s", answer).isEqualTo(false);
+        assertThat(planner.seen)
+                .as("sent once, to the plan named, with its body as given")
+                .filteredOn(seen -> seen.startsWith("tasks POST "))
+                .singleElement(InstanceOfAssertFactories.STRING)
+                .startsWith("tasks POST /projects/walk357/plans/plan-20261210-1" + target + " ")
+                .endsWith(" " + body);
+    }
+
     // Harm: an agent in a task writes where the planner said no task may, or another format of a
     // body silently changes what a task may do.
     @Test
@@ -479,7 +521,7 @@ class TaskPlannerTest {
                                         Map.of("story", "story-a", "project", "other"))));
 
         assertThat(tools)
-                .as("the daemon's tools and the planner's 51")
+                .as("the daemon's tools and the planner's 53")
                 .anyMatch(tool -> tool.get("name").equals("getStory"))
                 .anyMatch(tool -> tool.get("name").equals("Start"));
         java.util.Set<String> daemons =
@@ -490,8 +532,8 @@ class TaskPlannerTest {
                 tools.stream().filter(tool -> !daemons.contains(tool.get("name"))).toList();
         assertThat(planned)
                 .as(
-                        "the planner's 51 operations whose path names a project and no mark closes to a task")
-                .hasSize(51)
+                        "the planner's 53 operations whose path names a project and no mark closes to a task")
+                .hasSize(53)
                 .noneMatch(tool -> tool.get("name").equals("listPlans"));
         assertThat(planned)
                 .as("no planner tool's arguments name a project")
@@ -1059,7 +1101,7 @@ class TaskPlannerTest {
         assertThat(question).as("asked for the planner").containsEntry("service", "planner");
         assertThat((List<Object>) question.get("operations"))
                 .as("each operation below a project, with its access")
-                .hasSize(51)
+                .hasSize(53)
                 .contains(
                         Map.of("name", "getStory", "kind", "tool", "access", "read"),
                         Map.of("name", "setStoryText", "kind", "tool", "access", "write"));
