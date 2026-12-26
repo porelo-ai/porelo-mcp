@@ -13,8 +13,9 @@ import java.lang.invoke.VarHandle;
 /**
  * The Linux calls the working folder's guard rests on, which Java's own file API does not offer:
  * opening and making beneath a folder's descriptor without following a link, and moving without
- * replacing. Numbers and layouts are those of x86-64, the one platform porelo-mcp is built for. A
- * new shape of a call needs its entry in the native image's metadata.
+ * replacing. Numbers and layouts are those of Linux on x86-64 and on arm64, the platforms
+ * porelo-mcp is built for; {@link #DIRECTORY} alone differs between them. A new shape of a call
+ * needs its entry in the native image's metadata.
  */
 final class SystemCalls {
 
@@ -22,7 +23,7 @@ final class SystemCalls {
     static final int CREATE = 0100;
     static final int EXCLUSIVE = 0200;
     static final int NOT_BLOCKING = 04000;
-    static final int DIRECTORY = 0200000;
+    static final int DIRECTORY = directory(System.getProperty("os.arch"));
     static final int PATH_ONLY = 010000000;
     private static final int CLOSE_ON_EXEC = 02000000;
 
@@ -87,6 +88,22 @@ final class SystemCalls {
     private static final MethodHandle CLOSE = handle("close", FunctionDescriptor.of(INT, INT));
 
     private SystemCalls() {}
+
+    /**
+     * The kernel's {@code O_DIRECTORY}; x86-64's number means {@code O_DIRECT} on arm64.
+     *
+     * @param architecture The architecture as Java names it.
+     * @return The number.
+     */
+    static int directory(String architecture) {
+        return switch (architecture) {
+            case "amd64" -> 0200000;
+            case "aarch64" -> 040000;
+            default ->
+                    throw new IllegalStateException(
+                            "porelo-mcp knows no system calls for " + architecture);
+        };
+    }
 
     /** A call the kernel refused; its message names the call and the number alone. */
     static final class Refused extends IOException {

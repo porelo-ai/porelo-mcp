@@ -141,6 +141,36 @@
             <id>native</id>
             <build>
                 <plugins>
+                    <!-- The parent sets the three for the architectures it knows and leaves them unset on any other. -->
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-enforcer-plugin</artifactId>
+                        <executions>
+                            <execution>
+                                <id>known-architecture</id>
+                                <phase>validate</phase>
+                                <goals>
+                                    <goal>enforce</goal>
+                                </goals>
+                                <configuration>
+                                    <rules>
+                                        <requireProperty>
+                                            <property>porelo.native.march</property>
+                                            <message>porelo-parent names no porelo.native.march for ${os.arch}: porelo-mcp is packaged on x86-64 and arm64 alone</message>
+                                        </requireProperty>
+                                        <requireProperty>
+                                            <property>porelo.arch.deb</property>
+                                            <message>porelo-parent names no porelo.arch.deb for ${os.arch}: porelo-mcp is packaged on x86-64 and arm64 alone</message>
+                                        </requireProperty>
+                                        <requireProperty>
+                                            <property>porelo.arch.rpm</property>
+                                            <message>porelo-parent names no porelo.arch.rpm for ${os.arch}: porelo-mcp is packaged on x86-64 and arm64 alone</message>
+                                        </requireProperty>
+                                    </rules>
+                                </configuration>
+                            </execution>
+                        </executions>
+                    </plugin>
                     <plugin>
                         <groupId>org.graalvm.buildtools</groupId>
                         <artifactId>native-maven-plugin</artifactId>
@@ -149,9 +179,10 @@
                             <imageName>porelo-mcp</imageName>
                             <mainClass>org.fuin.porelo.mcp.Main</mainClass>
                             <buildArgs>
-                                <!-- The baseline every x86-64 CPU has, as every Porelo executable: the default
-                                     would ask for AVX2 and refuse to start on an older machine. -->
-                                <buildArg>-march=x86-64</buildArg>
+                                <!-- The baseline every CPU of the building machine's architecture has, as every
+                                     Porelo executable: the default would ask for more and refuse to start on an
+                                     older machine. -->
+                                <buildArg>-march=${porelo.native.march}</buildArg>
                                 <!-- The working folder's guard makes system calls. -->
                                 <buildArg>--enable-native-access=ALL-UNNAMED</buildArg>
                             </buildArgs>
@@ -277,7 +308,7 @@
                                     <goal>jdeb</goal>
                                 </goals>
                                 <configuration>
-                                    <deb>${project.build.directory}/porelo-mcp_${deb.version}_amd64.deb</deb>
+                                    <deb>${project.build.directory}/porelo-mcp_${deb.version}_${porelo.arch.deb}.deb</deb>
                                     <snapshotExpand>false</snapshotExpand>
                                     <dataSet>
                                         <data>
@@ -352,9 +383,9 @@
                             <!-- Otherwise a snapshot gets a timestamp release, and the RPM and the DEB disagree. -->
                             <forceRelease>true</forceRelease>
                             <!-- Beside the DEB, where check-package-version reads both. -->
-                            <outputFileName>porelo-mcp-${deb.version}-1.x86_64.rpm</outputFileName>
+                            <outputFileName>porelo-mcp-${deb.version}-1.${porelo.arch.rpm}.rpm</outputFileName>
                             <attach>false</attach>
-                            <architecture>x86_64</architecture>
+                            <architecture>${porelo.arch.rpm}</architecture>
                             <license>GPL-3.0-or-later</license>
                             <group>Development/Tools</group>
                             <summary>Porelo's daemon contract as MCP tools</summary>
