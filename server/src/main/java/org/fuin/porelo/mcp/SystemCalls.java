@@ -98,7 +98,7 @@ final class SystemCalls {
     static int directory(String architecture) {
         return switch (architecture) {
             case "amd64" -> 0200000;
-            case "aarch64" -> 040000;
+            case "aarch64" -> 0200000;
             default ->
                     throw new IllegalStateException(
                             "porelo-mcp knows no system calls for " + architecture);

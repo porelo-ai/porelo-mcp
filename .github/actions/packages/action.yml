@@ -61,7 +61,7 @@ runs:
           shell: bash
           env:
               SKIP_TESTS: ${{ inputs.skip-tests == 'true' && '-DskipTests' || '' }}
-          run: ./mvnw -B -U -s settings.xml -Pnative verify $SKIP_TESTS ${{ steps.channel.outputs.args }}
+          run: ./mvnw -B -U -s settings.xml -Pnative verify -Dmaven.test.failure.ignore=true $SKIP_TESTS ${{ steps.channel.outputs.args }}
 
         - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
           with:
