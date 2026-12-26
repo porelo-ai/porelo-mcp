@@ -185,7 +185,7 @@ jobs:
                 || (github.event_name == 'workflow_dispatch' && inputs.publish_only && github.ref == 'refs/heads/main'))
         runs-on: ubuntu-24.04
         # The steps' own limits, and each pinned download tried again to its deadline before them.
-        timeout-minutes: 200
+        timeout-minutes: 260
         env:
             JF_URL: ${{ vars.JF_URL }}
             CHANNEL: ${{ needs.build.outputs.channel }}
@@ -234,12 +234,27 @@ jobs:
             - name: The publishing tools
               run: ./mvnw -B -q -U -Pci-tools -s settings.xml -N dependency:build-classpath -Dmdep.outputFile="$RUNNER_TEMP/tools-cp.txt"
 
-            # A release is uploaded once: a version already in a releases index is refused, never replaced, and for every
-            # architecture before the first upload. Without the token, which it does not need.
-            - name: No package is released already
-              if: needs.build.outputs.channel == 'releases'
-              timeout-minutes: 35
-              run: java -cp "$(cat "$RUNNER_TEMP/tools-cp.txt")" org.fuin.porelo.release.Main artifactory unreleased packages/*/*.deb
+            # A release is uploaded once, and one whose upload broke off is finished with the packages of its first run: what
+            # is published already is left as it is, and never replaced by other bytes. Asked for every package before the
+            # first upload, without the token, which it does not need.
+            - name: What is left to upload
+              # Each package and each index asked again to its own 15 minute deadline.
+              timeout-minutes: 95
+              run: |
+                  set -euo pipefail
+                  art() { java -cp "$(cat "$RUNNER_TEMP/tools-cp.txt")" org.fuin.porelo.release.Main artifactory "$@"; }
+                  printf '%s\n' packages/*/*.deb packages/*/*.rpm > "$RUNNER_TEMP/all"
+                  if [ "$CHANNEL" = releases ]; then
+                      asked=()
+                      for p in packages/*/*.deb; do asked+=("$p" porelo-dist-deb/pool/main/p/porelo-mcp/); done
+                      for p in packages/*/*.rpm; do asked+=("$p" porelo-dist-rpm/releases/); done
+                      art left "${asked[@]}" > "$RUNNER_TEMP/left"
+                      # Nothing of it is published yet, so the releases index must not name it either.
+                      if cmp -s "$RUNNER_TEMP/all" "$RUNNER_TEMP/left"; then art unreleased packages/*/*.deb; fi
+                  else
+                      cp "$RUNNER_TEMP/all" "$RUNNER_TEMP/left"
+                  fi
+                  cat "$RUNNER_TEMP/left"
 
             # The properties put a .deb into the channel's index: without them it is stored, never listed.
             - name: Publish the packages
@@ -250,14 +265,17 @@ jobs:
               run: |
                   set -euo pipefail
                   art() { java -cp "$(cat "$RUNNER_TEMP/tools-cp.txt")" org.fuin.porelo.release.Main artifactory "$@"; }
-                  for arch in $ARCHITECTURES; do
-                      for p in "packages/$arch"/*.deb; do
-                          art put "$p" porelo-dist-deb/pool/main/p/porelo-mcp/ \
-                              "deb.distribution=${CHANNEL};deb.component=main;deb.architecture=${arch}"
-                      done
-                  done
-                  for p in packages/*/*.rpm; do
-                      art put "$p" "porelo-dist-rpm/${CHANNEL}/"
+                  mapfile -t left < "$RUNNER_TEMP/left"
+                  for p in "${left[@]}"; do
+                      case $p in
+                          *.deb)
+                              arch=$(basename "$(dirname "$p")")
+                              art put "$p" porelo-dist-deb/pool/main/p/porelo-mcp/ \
+                                  "deb.distribution=${CHANNEL};deb.component=main;deb.architecture=${arch}"
+                              ;;
+                          *.rpm) art put "$p" "porelo-dist-rpm/${CHANNEL}/" ;;
+                          *) echo "::error::$p is neither a DEB nor an RPM"; exit 1 ;;
+                      esac
                   done
 
             # Its own step, so the token reaches a tool that is already here and nothing that is still fetched.
