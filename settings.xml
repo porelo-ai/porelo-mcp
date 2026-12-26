@@ -77,6 +77,23 @@
 
             </repositories>
 
+            <pluginRepositories>
+
+                <pluginRepository>
+                    <id>porelo-forge</id>
+                    <name>The forge's snapshot repository</name>
+                    <url>${env.MAVEN_SNAPSHOTS_URL}</url>
+                    <releases>
+                        <enabled>false</enabled>
+                    </releases>
+                    <snapshots>
+                        <updatePolicy>always</updatePolicy>
+                        <enabled>true</enabled>
+                    </snapshots>
+                </pluginRepository>
+
+            </pluginRepositories>
+
         </profile>
 
     </profiles>
