@@ -2,7 +2,7 @@ Package: porelo-mcp
 Version: [[deb.version]]
 Section: devel
 Priority: optional
-Architecture: amd64
+Architecture: [[porelo.arch.deb]]
 Maintainer: Michael Schnell <michael@fuin.org>
 Depends: libc6 (>= [[mcp.glibc.floor]]), zlib1g (>= 1:[[mcp.zlib.floor]])
 Homepage: https://github.com/porelo-ai/porelo-mcp

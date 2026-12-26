@@ -1,0 +1,2 @@
+title: Publish `porelo-mcp` for arm64 too, as a `.deb` for `arm64` and an `.rpm` for `aarch64` in the same package repositories, built, tested and published together with the packages for x86-64
+type: added

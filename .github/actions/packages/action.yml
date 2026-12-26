@@ -1,0 +1,72 @@
+# The build of one architecture, the same for each job that has one: the whole verify with the native executable and its
+# DEB and RPM, left as an artifact named for the architecture. Needs the repository checked out and pinned-jdk run.
+name: Packages
+description: Builds and tests the native executable and its DEB and RPM on this runner, and uploads both packages as an artifact.
+inputs:
+    architecture:
+        description: The architecture as Debian names it, in the artifact's name packages-<architecture>.
+        required: true
+    skip-tests:
+        description: true builds the packages alone, without a test run.
+        default: 'false'
+outputs:
+    channel:
+        description: Where the packages belong, snapshots or releases.
+        value: ${{ steps.channel.outputs.channel }}
+runs:
+    using: composite
+    steps:
+        # rpm to read the .rpm in the package tests, zlib's headers for the native image: the pinned runner image
+        # carries both, so nothing is fetched from the Ubuntu mirrors, whose outages turned Builds red.
+        - name: The packaging tools, from the runner image
+          shell: bash
+          run: |
+              set -euo pipefail
+              missing=0
+              for package in rpm zlib1g-dev; do
+                  status=$(dpkg-query -W -f='${Status}' "$package" 2>/dev/null || true)
+                  if [ "$status" != "install ok installed" ]; then
+                      echo "::error::dpkg-query $package answered '$status', not 'install ok installed'"
+                      missing=1
+                  fi
+              done
+              exit "$missing"
+
+        # main publishes snapshots and a tag a release; each refuses the other's version, so a release is never a
+        # snapshot by mistake and a snapshot never takes a release's number.
+        - name: Which channel
+          id: channel
+          shell: bash
+          env:
+              RUN_NUMBER: ${{ github.run_number }}
+          run: |
+              set -euo pipefail
+              version="$(sed -n 's|^    <version>\(.*\)</version>$|\1|p' pom.xml | head -1)"
+              [ -n "$version" ] || { echo "::error::no version in pom.xml"; exit 1; }
+              if [ "$GITHUB_REF_TYPE" = tag ]; then
+                  case "$version" in *-SNAPSHOT) echo "::error::a tag on a snapshot version: $version"; exit 1 ;; esac
+                  echo "channel=releases" >> "$GITHUB_OUTPUT"
+                  # In the pom itself, not as -D: the rpm plugin takes the pom's own value over one given there.
+                  sed -i -e "s|<deb.version>.*</deb.version>|<deb.version>${version}</deb.version>|" server/pom.xml
+                  echo "args=" >> "$GITHUB_OUTPUT"
+              else
+                  case "$version" in *-SNAPSHOT) ;; *) echo "::error::a branch carries a release version: $version"; exit 1 ;; esac
+                  echo "channel=snapshots" >> "$GITHUB_OUTPUT"
+                  echo "args=-Dporelo.snapshot.run=$RUN_NUMBER -Dporelo.snapshot.suffix=" >> "$GITHUB_OUTPUT"
+              fi
+
+        # validate runs check-actions, check-shared, check-citations and check-readmes; -Pnative builds the executable
+        # and both packages, and its integration tests run the executable unpacked from each.
+        - name: Build, unit tests, the shared checks, and the packages
+          shell: bash
+          env:
+              SKIP_TESTS: ${{ inputs.skip-tests == 'true' && '-DskipTests' || '' }}
+          run: ./mvnw -B -U -s settings.xml -Pnative verify $SKIP_TESTS ${{ steps.channel.outputs.args }}
+
+        - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+          with:
+              name: packages-${{ inputs.architecture }}
+              path: |
+                  server/target/*.deb
+                  server/target/*.rpm
+              if-no-files-found: error

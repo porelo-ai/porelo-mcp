@@ -25,9 +25,9 @@ log say?" The agent calls the tools `List` and `Tail`, and Porelo answers.
 
 ## How it is installed
 
-- **From the same package repositories as Porelo**, as `porelo-mcp`, a `.deb` and an `.rpm` for x86-64. It puts the
-  executable `/usr/bin/porelo-mcp` on the path and installs no service of its own. It needs glibc 2.34 or newer and
-  zlib.
+- **From the same package repositories as Porelo**, as `porelo-mcp`, a `.deb` and an `.rpm`, each for x86-64 and for
+  arm64. It puts the executable `/usr/bin/porelo-mcp` on the path and installs no service of its own. It needs glibc
+  2.34 or newer and zlib.
 
         sudo apt install porelo-mcp     # Debian, Ubuntu
         sudo dnf install porelo-mcp     # Fedora

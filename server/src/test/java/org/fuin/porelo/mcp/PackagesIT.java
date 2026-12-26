@@ -8,8 +8,10 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -24,22 +26,46 @@ class PackagesIT {
 
     private static final Path TARGET = Path.of("target");
 
-    /** Each library the executable may link, with the DEB's dependency that brings it. */
+    private static final String LIBC = "libc6 (>= " + System.getProperty("mcp.glibc.floor") + ")";
+
+    private static final String RPM_LIBC =
+            "libc.so.6(GLIBC_" + System.getProperty("mcp.glibc.floor") + ")(64bit)";
+
+    /**
+     * Each library the executable may link, with the DEB's dependency that brings it; arm64's
+     * loader comes with the C library.
+     */
     private static final Map<String, String> DECLARED =
             Map.of(
-                    "libc.so.6", "libc6 (>= " + System.getProperty("mcp.glibc.floor") + ")",
-                    "libz.so.1", "zlib1g (>= 1:" + System.getProperty("mcp.zlib.floor") + ")");
+                    "libc.so.6",
+                    LIBC,
+                    "ld-linux-aarch64.so.1",
+                    LIBC,
+                    "libz.so.1",
+                    "zlib1g (>= 1:" + System.getProperty("mcp.zlib.floor") + ")");
 
     /** Each library the executable may link, with the RPM's requirement on it at its floor. */
     private static final Map<String, String> RPM_DECLARED =
             Map.of(
                     "libc.so.6",
-                            "libc.so.6(GLIBC_" + System.getProperty("mcp.glibc.floor") + ")(64bit)",
+                    RPM_LIBC,
+                    "ld-linux-aarch64.so.1",
+                    RPM_LIBC,
                     "libz.so.1",
-                            "libz.so.1(ZLIB_" + System.getProperty("mcp.zlib.floor") + ")(64bit)");
+                    "libz.so.1(ZLIB_" + System.getProperty("mcp.zlib.floor") + ")(64bit)");
 
-    /** What x86-64 itself guarantees: nothing beyond it may be asked for. */
-    private static final String BASELINE = "CX8, CMOV, FXSR, MMX, SSE, SSE2";
+    /**
+     * What the packages of one architecture say and ask for.
+     *
+     * @param deb The DEB's name of it.
+     * @param rpm The RPM's name of it.
+     * @param baseline The CPU features the architecture itself guarantees: nothing beyond them may
+     *     be asked for.
+     */
+    private record Machine(String deb, String rpm, Set<String> baseline) {}
+
+    /** The machine the test runs on, which is the one the packages were built on. */
+    private static final Machine MACHINE = machine(System.getProperty("os.arch"));
 
     /** A released version: numbers joined by single dots. */
     private static final String DOTTED = "[0-9]+(?:\\.[0-9]+)*";
@@ -94,7 +120,8 @@ class PackagesIT {
 
     // Harm: an executable that starts on the machine that built it and refuses an older one.
     @Test
-    void theExecutableFromEachPackageAsksForNoCpuFeatureBeyondTheX8664Baseline() throws Exception {
+    void theExecutableFromEachPackageAsksForNoCpuFeatureBeyondItsArchitecturesBaseline()
+            throws Exception {
         for (Path executable : List.of(fromDeb(), fromRpm())) {
             String image = new String(Files.readAllBytes(executable), StandardCharsets.ISO_8859_1);
 
@@ -104,9 +131,9 @@ class PackagesIT {
             assertThat(required.find())
                     .as("%s: the image's own start-up check", executable)
                     .isTrue();
-            assertThat(required.group(1))
-                    .as("%s: the x86-64 baseline only", executable)
-                    .isEqualTo(BASELINE);
+            assertThat(required.group(1).split(", "))
+                    .as("%s: the baseline of %s only", executable, MACHINE.deb())
+                    .containsExactlyInAnyOrderElementsOf(MACHINE.baseline());
         }
     }
 
@@ -154,7 +181,7 @@ class PackagesIT {
         Matcher libraries =
                 Pattern.compile("NEEDED\\s+(\\S+)")
                         .matcher(run("objdump", "-p", executable.toString()));
-        List<String> expected = new ArrayList<>();
+        Set<String> expected = new LinkedHashSet<>();
         while (libraries.find()) {
             String library = libraries.group(1);
             assertThat(DECLARED)
@@ -167,13 +194,13 @@ class PackagesIT {
 
         assertThat(expected).as("the executable links some library").isNotEmpty();
         assertThat(List.of(depends.split(",\\s*")))
-                .as("the DEB's Depends, one entry per linked library")
+                .as("the DEB's Depends, one entry per library's package")
                 .containsExactlyInAnyOrderElementsOf(expected);
     }
 
     // Harm: a package another name, another machine, or no bill, so it is not the one published.
     @Test
-    void bothPackagesAreNamedForThisProgramOnX8664AndCarryItsBill() throws Exception {
+    void bothPackagesAreNamedForThisProgramAndThisMachineAndCarryItsBill() throws Exception {
         String debFields = run("dpkg-deb", "-f", deb().toString(), "Package", "Architecture");
         String rpmFields =
                 run("rpm", "-qp", "--queryformat", "\n%{NAME} %{ARCH}", rpm().toString());
@@ -182,10 +209,16 @@ class PackagesIT {
 
         assertThat(debFields)
                 .as("the DEB's name and machine")
-                .contains("Package: porelo-mcp", "Architecture: amd64");
+                .contains("Package: porelo-mcp", "Architecture: " + MACHINE.deb());
         assertThat(rpmFields.substring(rpmFields.lastIndexOf('\n') + 1).strip())
                 .as("the RPM's name and machine")
-                .isEqualTo("porelo-mcp x86_64");
+                .isEqualTo("porelo-mcp " + MACHINE.rpm());
+        assertThat(deb().getFileName().toString())
+                .as("the DEB's file name, by which it is published")
+                .endsWith("_" + MACHINE.deb() + ".deb");
+        assertThat(rpm().getFileName().toString())
+                .as("the RPM's file name, by which it is published")
+                .endsWith("." + MACHINE.rpm() + ".rpm");
         assertThat(debFiles)
                 .as("the DEB's executable, bill and copyright")
                 .contains(
@@ -266,7 +299,7 @@ class PackagesIT {
         Matcher libraries =
                 Pattern.compile("NEEDED\\s+(\\S+)")
                         .matcher(run("objdump", "-p", fromRpm().toString()));
-        List<String> expected = new ArrayList<>();
+        Set<String> expected = new LinkedHashSet<>();
         while (libraries.find()) {
             String library = libraries.group(1);
             assertThat(RPM_DECLARED)
@@ -283,8 +316,18 @@ class PackagesIT {
 
         assertThat(expected).as("the executable links some library").isNotEmpty();
         assertThat(requires)
-                .as("the RPM's requirements, one per linked library")
+                .as("the RPM's requirements, one per library's package")
                 .containsExactlyInAnyOrderElementsOf(expected);
+    }
+
+    private static Machine machine(String architecture) {
+        return switch (architecture) {
+            case "amd64" ->
+                    new Machine(
+                            "amd64", "x86_64", Set.of("CX8", "CMOV", "FXSR", "MMX", "SSE", "SSE2"));
+            case "aarch64" -> new Machine("arm64", "aarch64", Set.of("FP", "ASIMD"));
+            default -> throw new IllegalStateException("no packages are built for " + architecture);
+        };
     }
 
     /** Each component the bill names but the program itself, as {@code group:artifact:version}. */
