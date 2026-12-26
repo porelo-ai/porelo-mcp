@@ -19,7 +19,7 @@
         <!-- Records the tool calls and sends them to the collector. -->
         <porelo-telemetry.version>0.1.0-SNAPSHOT</porelo-telemetry.version>
         <!-- The limits' factors. -->
-        <porelo.version>0.5.1-SNAPSHOT</porelo.version>
+        <porelo.version>0.5.2-SNAPSHOT</porelo.version>
         <!-- The planner's sockets and its task form, held by the planner alone. -->
         <porelo-planner-client.version>0.1.0-SNAPSHOT</porelo-planner-client.version>
         <!-- The version without -SNAPSHOT, as the packages name it; check-package-version holds both packages to the
