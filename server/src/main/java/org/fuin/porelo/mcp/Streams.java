@@ -175,8 +175,10 @@ final class Streams implements AutoCloseable {
             started = true;
             onStart.run();
         }
+        // A platform thread, since SIGQUIT's dump leaves out a virtual one that waits.
         final Thread thread =
-                Thread.ofVirtual()
+                Thread.ofPlatform()
+                        .daemon()
                         .name("mcp-stream")
                         .unstarted(
                                 () -> {

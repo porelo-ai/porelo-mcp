@@ -14,6 +14,7 @@ import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -327,7 +328,9 @@ class NativeServeIT {
     // default poller can lose a wake-up in a native image.
     @Test
     void connectionsAreWaitedForByPollersOnOrdinaryThreads() throws Exception {
-        try (var daemon = new StandInDaemon(directory, StandInDaemon.document(), Map.of())) {
+        Map<String, StandInDaemon.Method> methods =
+                Map.of("List", (parameters, replies) -> replies.awaitGone());
+        try (var daemon = new StandInDaemon(directory, StandInDaemon.document(), methods)) {
             Path mcp = Files.createDirectory(directory.resolve("mcp"));
             Files.setPosixFilePermissions(mcp, PosixFilePermissions.fromString("rwx------"));
             Path socket = mcp.resolve("t.sock");
@@ -345,11 +348,18 @@ class NativeServeIT {
             try (OutputStream in = process.getOutputStream()) {
                 in.write((McpHttpServerTest.TOKEN + "\n").getBytes(StandardCharsets.US_ASCII));
             }
-            try (SocketChannel silent = SocketChannel.open(StandardProtocolFamily.UNIX)) {
+            try (SocketChannel waiting = SocketChannel.open(StandardProtocolFamily.UNIX)) {
                 new ServeCommandTest.Started(process).awaitReady();
 
-                // Sends nothing, so its thread waits in the poller.
-                silent.connect(UnixDomainSocketAddress.of(socket));
+                // While its call waits, the watch of its client waits in the poller.
+                waiting.connect(UnixDomainSocketAddress.of(socket));
+                waiting.write(
+                        ByteBuffer.wrap(
+                                McpHttpServerTest.post(
+                                                ContractToolsTest.request(
+                                                        1, "tools/call", Map.of("name", "List")),
+                                                "Bearer " + McpHttpServerTest.TOKEN)
+                                        .getBytes(StandardCharsets.UTF_8)));
 
                 assertThat(pollers(process))
                         .as("the threads that wait for the sockets")
@@ -359,6 +369,152 @@ class NativeServeIT {
                 process.destroyForcibly();
             }
         }
+    }
+
+    // Harm: a hang of porelo-mcp nobody can look into, or a look at it that ends every call under
+    // way.
+    @Test
+    void sigquitShowsWhereAWaitingCallStandsAndTheProcessServesOn() throws Exception {
+        Map<String, StandInDaemon.Method> methods =
+                Map.of("List", (parameters, replies) -> replies.awaitGone());
+        try (var daemon = new StandInDaemon(directory, StandInDaemon.document(), methods)) {
+            Path mcp = Files.createDirectory(directory.resolve("mcp"));
+            Files.setPosixFilePermissions(mcp, PosixFilePermissions.fromString("rwx------"));
+            Path socket = mcp.resolve("t.sock");
+            Process process =
+                    new ProcessBuilder(
+                                    executable(),
+                                    "serve",
+                                    "--task",
+                                    "porelo-walk357_t-1",
+                                    "--socket",
+                                    socket.toString(),
+                                    "--daemon-socket",
+                                    daemon.socket().toString())
+                            .start();
+            try (OutputStream in = process.getOutputStream()) {
+                in.write((McpHttpServerTest.TOKEN + "\n").getBytes(StandardCharsets.US_ASCII));
+            }
+            try (SocketChannel waiting = SocketChannel.open(StandardProtocolFamily.UNIX)) {
+                ServeCommandTest.Started started = new ServeCommandTest.Started(process);
+                started.awaitReady();
+                waiting.connect(UnixDomainSocketAddress.of(socket));
+                waiting.write(
+                        ByteBuffer.wrap(
+                                McpHttpServerTest.post(
+                                                ContractToolsTest.request(
+                                                        1, "tools/call", Map.of("name", "List")),
+                                                "Bearer " + McpHttpServerTest.TOKEN)
+                                        .getBytes(StandardCharsets.UTF_8)));
+                awaitCall(daemon);
+
+                quit(process);
+                String dump = awaitDump(started);
+                String answer =
+                        request(
+                                socket,
+                                McpHttpServerTest.post(
+                                        McpHttpServerTest.LIST,
+                                        "Bearer " + McpHttpServerTest.TOKEN));
+                process.destroy();
+
+                assertThat(dump).as("where the call waits").contains("SocketDaemon.call");
+                assertThat(McpHttpServerTest.status(answer)).as("it serves on").isEqualTo(200);
+                assertThat(process.waitFor(20, TimeUnit.SECONDS)).as("it exits").isTrue();
+                assertThat(process.exitValue()).as("still stopped by SIGTERM").isZero();
+                assertThat(started.output()).as("no dump on standard output").isEqualTo("ready\n");
+            } finally {
+                process.destroyForcibly();
+            }
+        }
+    }
+
+    // Harm: a client over stdio that reads a line of the dump as a message and ends the session.
+    @Test
+    void sigquitWritesNothingButProtocolToTheStandardOutputOfStdio() throws Exception {
+        CountDownLatch answered = new CountDownLatch(1);
+        Map<String, StandInDaemon.Method> methods =
+                Map.of(
+                        "McpMethods",
+                        (parameters, replies) ->
+                                replies.last(StdioCommandTest.never(List.of("Panic"))),
+                        "List",
+                        (parameters, replies) -> {
+                            try {
+                                answered.await(20, TimeUnit.SECONDS);
+                            } catch (InterruptedException ex) {
+                                Thread.currentThread().interrupt();
+                            }
+                            replies.last(Map.of("tasks", List.of()));
+                        });
+        try (var daemon = new StandInDaemon(directory, StandInDaemon.document(), methods)) {
+            Process process =
+                    new ProcessBuilder(
+                                    executable(),
+                                    "tasks",
+                                    "--daemon-socket",
+                                    daemon.socket().toString())
+                            .start();
+            try (OutputStream in = process.getOutputStream()) {
+                ServeCommandTest.Started started = new ServeCommandTest.Started(process);
+                in.write(
+                        (ContractToolsTest.request(1, "tools/call", Map.of("name", "List")) + "\n")
+                                .getBytes(StandardCharsets.UTF_8));
+                in.flush();
+                awaitCall(daemon);
+
+                quit(process);
+                String dump = awaitDump(started);
+                in.write(
+                        (ContractToolsTest.request(2, "tools/list", Map.of()) + "\n")
+                                .getBytes(StandardCharsets.UTF_8));
+                in.close();
+                answered.countDown();
+
+                assertThat(process.waitFor(20, TimeUnit.SECONDS)).as("it ends").isTrue();
+                assertThat(process.exitValue()).as("with its input, well").isZero();
+                assertThat(dump).as("where the call waits").contains("SocketDaemon.call");
+                assertThat(started.output().lines().toList())
+                        .as("the two answers and nothing else")
+                        .hasSize(2)
+                        .allSatisfy(
+                                line ->
+                                        assertThat(line)
+                                                .startsWith("{")
+                                                .contains("\"jsonrpc\":\"2.0\"")
+                                                .contains("\"result\""));
+            } finally {
+                answered.countDown();
+                process.destroyForcibly();
+            }
+        }
+    }
+
+    private static void awaitCall(StandInDaemon daemon) throws InterruptedException {
+        long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+        while (daemon.calls.stream().noneMatch(call -> call.getKey().equals("List"))) {
+            assertThat(System.nanoTime()).as("the call reaches the daemon").isLessThan(end);
+            Thread.sleep(20);
+        }
+    }
+
+    private static void quit(Process process) throws Exception {
+        Process kill = new ProcessBuilder("kill", "-QUIT", Long.toString(process.pid())).start();
+        assertThat(kill.waitFor()).as("the signal was sent").isZero();
+    }
+
+    /** What standard error holds once the waiting call is in it, or after a while without it. */
+    private static String awaitDump(ServeCommandTest.Started started) throws InterruptedException {
+        long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        String errors = started.errors();
+        while (!errors.contains("SocketDaemon.call")
+                && started.process.isAlive()
+                && System.nanoTime() < end) {
+            Thread.sleep(50);
+            errors = started.errors();
+        }
+        assertThat(started.process.isAlive()).as("alive after SIGQUIT: %s", errors).isTrue();
+        return errors;
     }
 
     /**

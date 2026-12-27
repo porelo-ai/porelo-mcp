@@ -172,6 +172,9 @@ a client can tell which build it talks to.
 - On `SIGTERM` or `SIGINT` it closes `--socket` and removes the path it bound itself, never a path it found. A call the
   daemon still works on is cancelled. An answer being written is still written whole: the process waits for its
   connections, at most 2 seconds times the `machines` factor, and then exits.
+- On `SIGQUIT` it prints its threads' stacks on standard error, a call that waits for the daemon among them, and goes on
+  serving, in every mode; nothing of it reaches standard output. For a task `porelod` appends it to `mcp.log` in the
+  task's state folder.
 - Exit codes:
 
   | Code | Meaning | `task status` shows |

@@ -183,6 +183,9 @@
                                      Porelo executable: the default would ask for more and refuse to start on an
                                      older machine. -->
                                 <buildArg>-march=${porelo.native.march}</buildArg>
+                                <!-- SIGQUIT prints the threads' stacks and the process goes on, so a hang shows
+                                     where they stand. -->
+                                <buildArg>--enable-monitoring=threaddump</buildArg>
                                 <!-- The working folder's guard makes system calls. -->
                                 <buildArg>--enable-native-access=ALL-UNNAMED</buildArg>
                             </buildArgs>

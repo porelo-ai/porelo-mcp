@@ -175,7 +175,8 @@ public final class McpHttpServer implements AutoCloseable {
                 places.release();
                 return;
             }
-            Thread.ofVirtual().name("mcp-connection").start(() -> handle(client));
+            // A platform thread, since SIGQUIT's dump leaves out a virtual one that waits.
+            Thread.ofPlatform().daemon().name("mcp-connection").start(() -> handle(client));
         }
     }
 
