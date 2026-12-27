@@ -54,6 +54,7 @@ final class ServeCommand {
             daemon =
                     new SocketDaemon(
                             Commands.path("--daemon-socket", options.get("--daemon-socket")),
+                            arguments.limits(),
                             tracing);
         } catch (StartRefused ex) {
             err.say(named + ex.getMessage(), named + "a socket's path was refused");

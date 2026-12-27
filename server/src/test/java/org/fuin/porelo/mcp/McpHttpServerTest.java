@@ -665,7 +665,7 @@ class McpHttpServerTest {
     // Harm: one peer opening connection after connection until the process has no descriptor left.
     @Test
     @org.junit.jupiter.api.Timeout(20)
-    void atMostSixtyFourConnectionsAreServedAtOnceAndTheNextWaitsForAPlace() throws Exception {
+    void noMoreConnectionsThanItsPlacesAreServedAtOnceAndTheNextWaitsForOne() throws Exception {
         List<SocketChannel> stalled = new java.util.ArrayList<>();
         try {
             for (int i = 0; i < McpHttpServer.MAX_CONNECTIONS; i++) {

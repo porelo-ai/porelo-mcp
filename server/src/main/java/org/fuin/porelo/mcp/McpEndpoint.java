@@ -97,8 +97,8 @@ final class McpEndpoint {
                         // A cancel also lets go of a write the client no longer reads.
                         closeClient,
                         watch);
-        // The deadline bounds the client: its request, and below its taking of the answer. How long
-        // the daemon works on a call is the daemon's to bound.
+        // The deadline bounds the client: its request, and below its taking of the answer. A call's
+        // wait for the daemon has a limit of its own.
         endDeadline.run();
         final String answered =
                 session.handle(

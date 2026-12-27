@@ -15,15 +15,18 @@ final class CheckCommand {
      * line.
      */
     static int run(
-            List<String> args, PrintStream out, PrintStream err, Map<String, String> environment) {
+            Main.Arguments arguments,
+            PrintStream out,
+            PrintStream err,
+            Map<String, String> environment) {
         final Path socket;
         try {
-            socket = Commands.personsSocket(args, environment);
+            socket = Commands.personsSocket(arguments.rest(), environment);
         } catch (StartRefused ex) {
             err.println("porelo-mcp: " + ex.getMessage());
             return ex instanceof Commands.NoDaemonSocket ? Main.NO_DAEMON : Main.REFUSED;
         }
-        final SocketDaemon daemon = new SocketDaemon(socket);
+        final SocketDaemon daemon = new SocketDaemon(socket, arguments.limits());
         final List<Tool> tools;
         try {
             tools = daemon.describe(Lines.printed(err)).tools();

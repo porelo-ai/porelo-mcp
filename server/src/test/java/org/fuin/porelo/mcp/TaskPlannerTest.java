@@ -899,6 +899,26 @@ class TaskPlannerTest {
         assertThat(planner.callers).as("no signed request reaches the planner").isEmpty();
     }
 
+    // Harm: a planner's tool that hangs on a porelod that takes the signing and never answers it.
+    @Test
+    @org.junit.jupiter.api.Timeout(20)
+    void aSigningTheDaemonNeverAnswersRefusesThePlannersToolInTime() throws Exception {
+        McpSession session =
+                session(
+                        Map.of("SignFor", (parameters, replies) -> replies.awaitGone()),
+                        this::sockets,
+                        "porelo-walk357_coord",
+                        LimitFactors.parse("services=0.1"));
+
+        Map<?, ?> error = error(session.handle(call(5, "getStory", Map.of("story", "story-a"))));
+
+        assertThat((String) error.get("message"))
+                .as("says who did not answer")
+                .contains("NOT_SIGNED")
+                .contains("porelod did not answer within 3 seconds");
+        assertThat(planner.callers).as("no request reaches the planner").isEmpty();
+    }
+
     // Harm: a faulty daemon's principal that reads as another project's task beside the container's
     // own, filling the planner tools' project with it, or one that writes a line of its own into
     // the log.
@@ -1489,7 +1509,7 @@ class TaskPlannerTest {
         Path at = Files.createTempDirectory(directory, "d");
         daemon = new StandInDaemon(at, document, methods);
         closing.add(daemon);
-        SocketDaemon socket = new SocketDaemon(daemon.socket(), tracing);
+        SocketDaemon socket = new SocketDaemon(daemon.socket(), limits, tracing);
         OpenApiTools.DaemonDescription described = socket.describe(Lines.printed(System.err));
         TaskSigner signer = new TaskSigner(socket, task);
         return new TaskTools(

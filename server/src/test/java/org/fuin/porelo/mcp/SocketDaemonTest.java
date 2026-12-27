@@ -134,7 +134,7 @@ class SocketDaemonTest {
             final CallFailed failed =
                     failed(() -> reached.call("Stop", Map.of("task", "t-1"), cancellation));
 
-            assertThat(failed.getMessage()).as("said so").contains("nothing was sent");
+            assertThat(failed.getMessage()).as("said so").contains("the call was not sent");
             assertThat(daemon.calls).as("the daemon got no call").isEmpty();
         }
     }

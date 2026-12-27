@@ -19,7 +19,7 @@ final class TasksCommand {
      * output.
      */
     static int run(
-            List<String> args,
+            Main.Arguments arguments,
             InputStream in,
             PrintStream out,
             Map<String, String> environment,
@@ -27,7 +27,7 @@ final class TasksCommand {
         final Lines err = Commands.lines(telemetry);
         final Path socket;
         try {
-            socket = Commands.personsSocket(args, environment);
+            socket = Commands.personsSocket(arguments.rest(), environment);
         } catch (StartRefused ex) {
             err.say("porelo-mcp: " + ex.getMessage(), "porelo-mcp: the start was refused");
             return ex instanceof Commands.NoDaemonSocket ? Main.NO_DAEMON : Main.REFUSED;
@@ -35,7 +35,7 @@ final class TasksCommand {
         final Tracing tracing =
                 new Tracing(
                         telemetry, Tracing.Mode.TASKS, null, environment.get(Tracing.STARTED_IN));
-        final SocketDaemon daemon = new SocketDaemon(socket, tracing);
+        final SocketDaemon daemon = new SocketDaemon(socket, arguments.limits(), tracing);
         final OpenApiTools.DaemonDescription description;
         try {
             description = daemon.describe(err);

@@ -12,6 +12,7 @@ import org.fuin.porelo.contracts.base.Json;
 import org.fuin.porelo.contracts.http.standin.Answering;
 import org.fuin.porelo.contracts.http.standin.HttpStandIn;
 import org.fuin.porelo.contracts.http.standin.Received;
+import org.fuin.porelo.wire.LimitFactors;
 
 /** The daemon for the tests: porelo-contracts' stand-in with the daemon's own document. */
 final class StandInDaemon implements AutoCloseable {
@@ -291,7 +292,16 @@ final class StandInDaemon implements AutoCloseable {
 
     /** The same, its calls recorded. */
     SocketDaemon reached(Tracing tracing) {
-        final SocketDaemon daemon = new SocketDaemon(socket(), tracing);
+        return reached(LimitFactors.DEFAULT, tracing);
+    }
+
+    /** The same, its limits times the given factors. */
+    SocketDaemon reached(LimitFactors limits) {
+        return reached(limits, Tracing.NONE);
+    }
+
+    private SocketDaemon reached(LimitFactors limits, Tracing tracing) {
+        final SocketDaemon daemon = new SocketDaemon(socket(), limits, tracing);
         daemon.describe(Lines.printed(System.err));
         return daemon;
     }

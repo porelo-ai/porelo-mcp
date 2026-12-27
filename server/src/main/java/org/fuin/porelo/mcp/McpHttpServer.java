@@ -30,8 +30,11 @@ import org.jspecify.annotations.Nullable;
  */
 public final class McpHttpServer implements AutoCloseable {
 
-    /** The most connections served at once; the next one waits in the kernel's backlog. */
-    static final int MAX_CONNECTIONS = 64;
+    /**
+     * The most connections served at once; the next one waits in the kernel's backlog. Twice the
+     * calls, so the ping by which the gateway asks after a silent call has a place beside each.
+     */
+    static final int MAX_CONNECTIONS = 2 * Streams.MAX_STREAMS;
 
     private final Path socket;
     private final McpEndpoint endpoint;

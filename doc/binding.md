@@ -17,8 +17,9 @@ by `porelod` alone; `porelo-mcp` passes every answer and refusal on as it came.
   daemon. On a socket that signs for the planner it must be the container of the principal the daemon signs as.
 - `--limits` is the limits line of porelo's `doc/limits.md`, read by `LimitFactors` of `porelo-wire`:
   - Each connection's deadline is 30 seconds times `services`, for the client to send its request and, apart, to
-    take its answer. It never runs while the daemon works on a call, which only the daemon bounds.
-  - No other time limit here follows a factor. Without the option all four are 1.0.
+    take its answer. It never runs while a call waits for the daemon, which has
+    [limits of its own](#how-long-a-call-waits-for-the-daemon).
+  - Every time limit below that names a factor follows it. Without the option all four are 1.0.
   - A refused line exits 64 with `porelo-mcp: --limits: <what is wrong>` on standard error before anything else is
     done. The option without a value, or given twice, is a wrong argument and exits 2.
 - The start goes in this order, and nothing of a later step happens when an earlier one failed:
@@ -45,10 +46,27 @@ by `porelod` alone; `porelo-mcp` passes every answer and refusal on as it came.
     `McpMethods` only on the person's. A path that was cut answers `404` as an unknown one does.
   - A document without `Info` is not the daemon's and is refused.
 - `Info` answers the vendor, the product, its version and URL, and each contract's name and version, at once.
-- A tool's call waits for the daemon's answer as long as the daemon works on it, a `Start` too: the daemon alone knows
-  how long its work may take and bounds it. Only porelo-mcp's own questions at start, the description,
-  `McpMethods` and, for `--check`, `Info`, wait at most 30 seconds each, in this mode and on the person's socket.
 - `porelo-mcp` never opens the person's own daemon socket in this mode.
+
+### How long a call waits for the daemon
+
+- On both kinds of socket each call is bound from its begin, the connect included:
+
+  | Call | Limit |
+  |---|---|
+  | every call not named below, `SignFor` and `porelo-mcp`'s own questions (the description, `Info`, `McpMethods`, `ToolsGranted`, each part of `HandInFetched`) among them | 30 seconds times `services` |
+  | `Stop`, `Show`, `WorkHeld`, `Pending`, `Review`, `ReviewPage` | 60 seconds times the larger of `services` and `machines` |
+  | every call asked for as a stream, but `Start` | 30 seconds times `services` to its first answer, none after it |
+  | `Start` | 30 seconds times `services` until the daemon is shown to take calls, none after it |
+
+- Which calls stream is what the daemon's description says, so a call added to the contract has the first limit, or the
+  third as a stream, without a change here.
+- Before a `Start` is sent, `porelo-mcp` asks `Info` on the same socket, on a connection of its own. Any answer shows
+  that the daemon takes calls; without one in time the `Start` is refused and never sent. A daemon that hangs between
+  the two is not noticed.
+- A call past its limit is a [broken call](#tools) whose message says `porelod did not answer within <n> seconds`, names
+  the socket, and says whether the call was sent and so may have run, or was not sent. The daemon goes on with a `Stop`
+  whose caller is gone.
 
 ## The MCP socket
 
@@ -58,6 +76,10 @@ by `porelod` alone; `porelo-mcp` passes every answer and refusal on as it came.
   TCP port. The gateway on the host connects to it; the task's container never sees it.
 - On every connection it reads the peer's credentials (`SO_PEERCRED`) and closes, without an answer, a connection whose
   peer uid is not its own.
+- It serves at most 128 connections at once, twice the calls that may run; the next one waits in the kernel's backlog.
+- MCP's `ping` on a connection of its own is answered at once, beside as many calls as may run, without asking the
+  daemon: the gateway asks it while a call is silent. It is the first era's plain request, a `POST` on `/mcp` with the
+  token and `{"jsonrpc": "2.0", "id": ..., "method": "ping"}`, whatever era the silent call speaks.
 - A connection that ends by a fault of `porelo-mcp`'s own is named on standard error in one line,
   `porelo-mcp: <task>: connection failed: <exception class> at <class.method>(<file>:<line>)`: the exception's first
   frame in `porelo-mcp`'s own code, else its top frame (`Unknown Source` and no line where a frame lacks them), and no
@@ -426,9 +448,9 @@ never a tool, and the tool answers `/porelo/files/<name>`.
   asks the task's daemon socket with `ToolsGranted` for the service `planner`, each operation with its name, the kind
   `tool` and its `x-mcp-access`, and offers what is answered of those it asked for. It reads no pattern and compares no
   access itself.
-  - It asks at each `tools/list`, and at a first call without one, for at most 30 seconds. It does not ask before each
-    call: the planner asks `porelod` for every call, and only that check counts. A grant narrowed since the last list
-    is the planner's `403 OperationNotGranted` for that call.
+  - It asks at each `tools/list`, and at a first call without one, for at most 30 seconds times `services`. It does
+    not ask before each call: the planner asks `porelod` for every call, and only that check counts. A grant narrowed
+    since the last list is the planner's `403 OperationNotGranted` for that call.
   - A call of an operation the grant does not allow is the tool error `OperationNotGranted` with
     `{"operation": <name>}`, before anything is signed or sent for it; the granted tools stay offered.
   - Where the socket has no `ToolsGranted`, refuses it or grants nothing, no planner tool is offered and the status
@@ -468,5 +490,6 @@ never a tool, and the tool answers `/porelo/files/<name>`.
   daemon's description. It exits 3, naming what it tried, when it did not, or when `XDG_RUNTIME_DIR` is unset or
   empty and no socket was given. It exits 2 for a wrong argument, and 64 for a refused limits line.
 - `tasks`, `planner` and `--check` take `--limits` as `serve` does, so a client that passes the line on to what it
-  starts is never refused for it; `tasks` and `--check` have no time limit of their own, and `planner` holds each
-  request to the planner within its limit times `services`.
+  starts is never refused for it: `tasks` and `--check` hold each call of the daemon within
+  [its limit](#how-long-a-call-waits-for-the-daemon), and `planner` each request to the planner within its limit times
+  `services`.

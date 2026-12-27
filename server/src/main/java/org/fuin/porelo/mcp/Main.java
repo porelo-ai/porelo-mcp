@@ -112,13 +112,13 @@ public final class Main {
             return LIMITS_REFUSED;
         }
         if (mode.equals("--check")) {
-            return CheckCommand.run(arguments.rest(), out, err, environment);
+            return CheckCommand.run(arguments, out, err, environment);
         }
         // Closed on every way out, within its own bound.
         try (Telemetry telemetry =
                 opening.open("porelo-mcp", Commands.version(), environment, err)) {
             return switch (mode) {
-                case "tasks" -> TasksCommand.run(arguments.rest(), in, out, environment, telemetry);
+                case "tasks" -> TasksCommand.run(arguments, in, out, environment, telemetry);
                 case "planner" -> PlannerCommand.run(arguments, in, out, environment, telemetry);
                 default -> ServeCommand.run(arguments, in, out, environment, telemetry);
             };

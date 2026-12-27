@@ -398,6 +398,63 @@ class HttpStreamsTest {
         }
     }
 
+    // Harm: the task's gateway takes a busy porelo-mcp for a dead one, since its ping finds no
+    // place, and refuses calls that are alive.
+    @Test
+    void aPingIsAnsweredBesideEveryCallThatMayRunAndOneCallMoreIsRefusedAtOnce() throws Exception {
+        start(Map.of("List", (parameters, replies) -> replies.awaitGone()));
+        List<SocketChannel> calling = new ArrayList<>();
+        try {
+            for (int i = 1; i <= Streams.MAX_STREAMS; i++) {
+                SocketChannel client = connect();
+                calling.add(client);
+                send(client, onceCall(i, "List"), false);
+                if (i == 1) {
+                    awaitCalls(1);
+                    assertThat(ping()).as("beside one call").contains("\"result\":{}");
+                }
+            }
+            awaitCalls(Streams.MAX_STREAMS);
+
+            assertThat(ping()).as("beside as many as may run").contains("\"result\":{}");
+            assertThat(asked(onceCall(1000, "List"))).as("one call more").contains("-32600");
+        } finally {
+            for (SocketChannel each : calling) {
+                each.close();
+            }
+        }
+    }
+
+    private void awaitCalls(int count) throws InterruptedException {
+        long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (daemon.calls.size() < count) {
+            assertThat(System.nanoTime()).as("%d calls reach the daemon", count).isLessThan(end);
+            Thread.sleep(10);
+        }
+    }
+
+    /** A ping on a connection of its own, as the gateway sends it. */
+    private String ping() throws Exception {
+        return asked("{\"jsonrpc\":\"2.0\",\"id\":\"ping\",\"method\":\"ping\"}");
+    }
+
+    private String asked(String json) throws Exception {
+        try (SocketChannel client = connect()) {
+            send(client, json, false);
+            return java.util.concurrent.CompletableFuture.supplyAsync(
+                            () -> {
+                                try {
+                                    return new String(
+                                            Channels.newInputStream(client).readAllBytes(),
+                                            StandardCharsets.UTF_8);
+                                } catch (IOException ex) {
+                                    throw new java.io.UncheckedIOException(ex);
+                                }
+                            })
+                    .get(5, TimeUnit.SECONDS);
+        }
+    }
+
     private void start(Map<String, StandInDaemon.Method> methods) throws Exception {
         Files.setPosixFilePermissions(directory, PosixFilePermissions.fromString("rwx------"));
         Map<String, StandInDaemon.Method> all = new java.util.HashMap<>(methods);

@@ -6,6 +6,7 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import org.fuin.porelo.contracts.base.Json;
+import org.fuin.porelo.wire.LimitFactors;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -95,7 +96,7 @@ class ContractToolsTest {
                                 (parameters, replies) ->
                                         replies.last(
                                                 Map.of("greeting", parameters.get("name")))))) {
-            SocketDaemon socket = new SocketDaemon(daemon.socket());
+            SocketDaemon socket = new SocketDaemon(daemon.socket(), LimitFactors.DEFAULT);
             McpSession session =
                     new McpSession(socket.describe(Lines.printed(System.err)).tools(), socket, "0");
 

@@ -274,7 +274,7 @@ final class Streams implements AutoCloseable {
     @Override
     public void close() throws InterruptedException {
         // A stream would run on for nobody; a call answered once was asked before the input ended
-        // and is still answered, as the daemon bounds it.
+        // and is still answered, within its limit.
         here.stream().filter(each -> !onceHere.contains(each)).forEach(Cancellation::cancel);
         for (final Thread thread : List.copyOf(answeredOnce)) {
             thread.join();

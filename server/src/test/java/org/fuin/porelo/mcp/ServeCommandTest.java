@@ -232,6 +232,35 @@ class ServeCommandTest {
         }
     }
 
+    // Harm: a task's run that spends its time waiting for a porelod that hangs, since the factors
+    // never reach the limits of the daemon's calls.
+    @Test
+    @org.junit.jupiter.api.Timeout(30)
+    void aCallTheDaemonNeverAnswersIsRefusedAfterItsLimitTimesTheServicesFactor() throws Exception {
+        try (var daemon =
+                new StandInDaemon(
+                        directory,
+                        StandInDaemon.document(),
+                        Map.of("List", (parameters, replies) -> replies.awaitGone()))) {
+            Path socket = mcpDirectory().resolve("t.sock");
+            Started started =
+                    start(socket, daemon.socket(), TOKEN + "\n", "--limits", "services=0.1");
+            started.awaitReady();
+
+            String answer =
+                    request(
+                            socket,
+                            McpHttpServerTest.post(
+                                    ContractToolsTest.request(
+                                            1, "tools/call", Map.of("name", "List")),
+                                    "Bearer " + TOKEN));
+
+            assertThat(answer)
+                    .as("refused after 30 s times 0.1")
+                    .contains("porelod did not answer within 3 seconds");
+        }
+    }
+
     // Harm: a task's process that never offers the planner its project allows, or calls it
     // unsigned by the task's key.
     @Test

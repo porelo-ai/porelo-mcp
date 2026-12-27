@@ -163,22 +163,6 @@ class CheckCommandTest {
         }
     }
 
-    // Harm: serve, tasks and the check hanging for good on a daemon that takes the question for
-    // its description and never answers.
-    @Test
-    @org.junit.jupiter.api.Timeout(60)
-    void aDescriptionNeverAnsweredEndsAfterItsBound() throws Exception {
-        try (var silent =
-                org.fuin.porelo.contracts.http.standin.HttpStandIn.at(
-                                directory.resolve("silent.sock"))
-                        .on("GET", "/openapi", (received, answering) -> answering.nothing())) {
-            Ran ran = run(Map.of(), "--check", "--daemon-socket", silent.socket().toString());
-
-            assertThat(ran.code).as("not reached").isEqualTo(3);
-            assertThat(ran.err).as("why").contains("GET /openapi", "WHOLE_DEADLINE");
-        }
-    }
-
     // Harm: a wrong argument read as a broken daemon, or crashing with a stack trace.
     @Test
     void aWrongArgumentOrAnUnusablePathExitsTwoAndSaysWhich() {
@@ -279,6 +263,33 @@ class CheckCommandTest {
                 .as("taken; the daemon is what is missing: %s", check.err)
                 .isEqualTo(3);
         assertThat(stdio.code).as("taken last: %s", stdio.err).isEqualTo(3);
+    }
+
+    // Harm: a start or a check hanging for good on a daemon that never answers, or a limits line
+    // taken and then not followed, so a slow machine is met by nothing.
+    @Test
+    @org.junit.jupiter.api.Timeout(25)
+    void stdioAndCheckWaitForTheDaemonAsLongAsTheLimitsLineSays() throws Exception {
+        Path silent = directory.resolve("silent.sock");
+        try (var never = org.fuin.porelo.contracts.http.standin.HttpStandIn.at(silent)) {
+            never.otherwise((received, answering) -> answering.nothing());
+            for (String mode : List.of("--check", "tasks")) {
+                Ran ran =
+                        run(
+                                Map.of(),
+                                mode,
+                                "--limits",
+                                "services=0.1",
+                                "--daemon-socket",
+                                silent.toString());
+
+                assertThat(ran.code).as("%s ends: %s", mode, ran.err).isEqualTo(3);
+                assertThat(ran.err)
+                        .as("%s says why", mode)
+                        .contains("porelod did not answer within 3 seconds", "/openapi")
+                        .contains(silent.toString());
+            }
+        }
     }
 
     // Harm: an argument read as the limits line, or the line read as another option's value, so a
