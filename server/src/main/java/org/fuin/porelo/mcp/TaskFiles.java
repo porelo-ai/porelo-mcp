@@ -48,10 +48,12 @@ final class TaskFiles implements Destination {
          *
          * @param method The call's name.
          * @param parameters The parameters.
+         * @param cancellation Ends the question when cancelled.
          * @return The reply.
          * @throws CallFailed When it is refused or none comes.
          */
-        Map<String, Object> ask(String method, Map<String, Object> parameters);
+        Map<String, Object> ask(
+                String method, Map<String, Object> parameters, Cancellation cancellation);
     }
 
     /**
@@ -140,7 +142,7 @@ final class TaskFiles implements Destination {
                 part.put("from", from);
                 final Map<String, Object> reply;
                 try {
-                    reply = daemon.ask(NAME, part);
+                    reply = daemon.ask(NAME, part, cancellation);
                 } catch (CallFailed ex) {
                     // The same file broke off before: the daemon says where it goes on, once.
                     final @Nullable Integer received = resumed ? null : received(ex, whole.length);

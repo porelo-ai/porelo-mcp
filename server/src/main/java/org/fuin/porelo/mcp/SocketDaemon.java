@@ -1,6 +1,5 @@
 package org.fuin.porelo.mcp;
 
-import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -60,32 +59,40 @@ public final class SocketDaemon implements Daemon {
 
     private final Tracing tracing;
 
+    private final DaemonGuard guard;
+
     private volatile Map<String, OpenApiTools.Route> routes = Map.of();
 
     /** The names of the refusals the description names. */
     private volatile Set<String> refusals = Set.of();
 
     /**
-     * Names the socket; nothing is connected yet.
+     * Names the socket, each call tried once; nothing is connected yet.
      *
      * @param socket The daemon's socket.
      * @param limits The factors the limits follow.
      */
     public SocketDaemon(Path socket, LimitFactors limits) {
-        this(socket, limits, Tracing.NONE);
+        this(socket, limits, Tracing.NONE, DaemonGuard.once(socket.toString(), limits));
     }
 
     /**
-     * Names the socket, each call of a tool recorded.
+     * Names the socket, each call of a tool recorded, and each call that never left tried again.
      *
      * @param socket The daemon's socket.
      * @param limits The factors the limits follow.
      * @param tracing Records the calls and gives each its trace.
+     * @param lines Where failed tries are said.
      */
-    SocketDaemon(Path socket, LimitFactors limits, Tracing tracing) {
+    SocketDaemon(Path socket, LimitFactors limits, Tracing tracing, Lines lines) {
+        this(socket, limits, tracing, DaemonGuard.trying(socket.toString(), limits, lines));
+    }
+
+    private SocketDaemon(Path socket, LimitFactors limits, Tracing tracing, DaemonGuard guard) {
         this.socket = socket;
         this.limits = limits;
         this.tracing = tracing;
+        this.guard = guard;
     }
 
     /** The daemon's socket. */
@@ -104,6 +111,7 @@ public final class SocketDaemon implements Daemon {
     OpenApiTools.DaemonDescription describe(Lines err) {
         final PlainAnswer answer =
                 once(
+                        "openapi",
                         new PlainRequest(
                                 "GET", "/openapi", List.of(new Header("Accept", JSON)), null),
                         asking(),
@@ -136,10 +144,9 @@ public final class SocketDaemon implements Daemon {
             try {
                 final PlainRequest request = request(route, parameters, JSON, sent.headers());
                 if (method.equals(START)) {
-                    takesCalls(route, cancellation);
-                    return reply(once(request, Limits.none(), asking(), cancellation));
+                    return reply(started(route, request, cancellation));
                 }
-                return reply(once(request, limit(method), cancellation));
+                return reply(once(method, request, limit(method), cancellation));
             } catch (CallFailed ex) {
                 sent.failed(ErrorNames.ofDaemon(ex, refusals));
                 throw ex;
@@ -157,11 +164,18 @@ public final class SocketDaemon implements Daemon {
      * @throws CallFailed As {@link #call}, and when no reply came in time.
      */
     public Map<String, Object> ask(String method, Map<String, Object> parameters) {
+        return ask(method, parameters, new Cancellation());
+    }
+
+    /** Asks as {@link #ask(String, Map)} does, ended when cancelled. */
+    Map<String, Object> ask(
+            String method, Map<String, Object> parameters, Cancellation cancellation) {
         return reply(
                 once(
+                        method,
                         request(route(method), parameters, JSON, List.of()),
                         asking(),
-                        new Cancellation()));
+                        cancellation));
     }
 
     @Override
@@ -177,13 +191,28 @@ public final class SocketDaemon implements Daemon {
             return reply;
         }
         try (Tracing.Outgoing sent = sent(method, route)) {
-            try {
-                final FirstAnswer first = new FirstAnswer();
+            try (DaemonGuard.Admission admission = guard.admit()) {
                 if (method.equals(START)) {
-                    takesCalls(route, cancellation);
-                    first.came();
+                    takesCalls(route, admission, cancellation);
                 }
-                return streamed(route, parameters, sent.headers(), each, cancellation, first);
+                final Duration limit = asking();
+                final PlainRequest request = request(route, parameters, EVENTS, sent.headers());
+                try {
+                    return admission.tried(
+                            method,
+                            limit,
+                            cancellation,
+                            left -> {
+                                final FirstAnswer first = new FirstAnswer();
+                                if (method.equals(START)) {
+                                    first.came();
+                                }
+                                return streamed(
+                                        request, left, each, cancellation, first, admission);
+                            });
+                } catch (CallFailedException ex) {
+                    throw broken(route.path(), limit, ex, ex.written());
+                }
             } catch (CallFailed ex) {
                 sent.failed(ErrorNames.ofDaemon(ex, refusals));
                 throw ex;
@@ -210,11 +239,17 @@ public final class SocketDaemon implements Daemon {
      * Has the daemon answer {@code Info} before a start is sent to it, whatever the answer. That a
      * connect and a write succeed shows nothing: the kernel takes both for a daemon that hangs.
      */
-    private void takesCalls(OpenApiTools.Route start, Cancellation cancellation) {
+    private void takesCalls(
+            OpenApiTools.Route start, DaemonGuard.Admission admission, Cancellation cancellation) {
         final PlainRequest info = request(route(OpenApiTools.INFO), Map.of(), JSON, List.of());
         final Duration limit = asking();
         try {
-            plain(info, Limits.within(limit), limit, cancellation);
+            admission.tried(
+                    OpenApiTools.INFO,
+                    limit,
+                    cancellation,
+                    left -> plain(info, Limits.within(left), left, cancellation));
+            admission.answered();
         } catch (CallFailedException ex) {
             throw broken(start.path(), limit, ex, false);
         }
@@ -225,15 +260,16 @@ public final class SocketDaemon implements Daemon {
         return method.equals(TaskSigner.NAME) ? Tracing.none() : tracing.toDaemon(route.path());
     }
 
+    /** One try of a stream, to its end. */
     private Map<String, Object> streamed(
-            OpenApiTools.Route route,
-            Map<String, Object> parameters,
-            List<Header> trace,
+            PlainRequest request,
+            Duration limit,
             Consumer<Map<String, Object>> each,
             Cancellation cancellation,
-            FirstAnswer first) {
+            FirstAnswer first,
+            DaemonGuard.Admission admission)
+            throws CallFailedException {
         final AtomicReference<Map<String, Object>> last = new AtomicReference<>(Map.of());
-        final Duration limit = asking();
         try (HttpClient client = client(limit)) {
             // The library's own limit for an answer holds for each, and would end a quiet stream.
             first.within(limit, client::close);
@@ -241,33 +277,43 @@ public final class SocketDaemon implements Daemon {
             cancellation.onCancel(client::close);
             final PlainAnswer instead =
                     client.plainStream(
-                            request(route, parameters, EVENTS, trace),
+                            request,
                             Limits.none(),
                             event -> {
                                 if (!first.came() || cancellation.cancelled()) {
                                     return false;
                                 }
+                                admission.answered();
                                 final Map<String, Object> reply = reply(event);
                                 last.set(reply);
                                 each.accept(reply);
                                 return true;
                             });
             if (instead != null) {
+                admission.answered();
                 final Map<String, Object> reply = reply(instead);
                 each.accept(reply);
                 return reply;
             }
             if (first.late()) {
-                throw unanswered(route.path(), limit, true, null);
+                throw late(true, null);
             }
         } catch (CallFailedException ex) {
-            throw first.late()
-                    ? unanswered(route.path(), limit, ex.written(), ex)
-                    : broken(route.path(), limit, ex, ex.written());
+            throw first.late() ? late(ex.written(), ex) : ex;
         } finally {
             first.came();
         }
         return Objects.requireNonNull(last.get());
+    }
+
+    /** A stream whose first answer did not come in time, told as any call out of its time. */
+    private static CallFailedException late(boolean written, @Nullable Throwable cause) {
+        return new CallFailedException(
+                CallFailedException.Why.WHOLE_DEADLINE,
+                written,
+                null,
+                "No first answer within the limit",
+                cause);
     }
 
     /**
@@ -326,14 +372,33 @@ public final class SocketDaemon implements Daemon {
         return HttpClient.of(new HttpClient.Settings(socket, connect, null));
     }
 
-    private PlainAnswer once(PlainRequest request, Duration limit, Cancellation cancellation) {
-        return once(request, Limits.within(limit), limit, cancellation);
+    private PlainAnswer once(
+            String name, PlainRequest request, Duration limit, Cancellation cancellation) {
+        try (DaemonGuard.Admission admission = guard.admit()) {
+            final PlainAnswer answer =
+                    admission.tried(
+                            name,
+                            limit,
+                            cancellation,
+                            left -> plain(request, Limits.within(left), left, cancellation));
+            admission.answered();
+            return answer;
+        } catch (CallFailedException ex) {
+            throw broken(request.target(), limit, ex, ex.written());
+        }
     }
 
-    private PlainAnswer once(
-            PlainRequest request, Limits limits, Duration connect, Cancellation cancellation) {
-        try {
-            return plain(request, limits, connect, cancellation);
+    /** Sends a start, whose answer may take as long as it takes. */
+    private PlainAnswer started(
+            OpenApiTools.Route route, PlainRequest request, Cancellation cancellation) {
+        final Duration connect = asking();
+        try (DaemonGuard.Admission admission = guard.admit()) {
+            takesCalls(route, admission, cancellation);
+            return admission.tried(
+                    START,
+                    connect,
+                    cancellation,
+                    left -> plain(request, Limits.none(), left, cancellation));
         } catch (CallFailedException ex) {
             throw broken(request.target(), connect, ex, ex.written());
         }
@@ -446,18 +511,16 @@ public final class SocketDaemon implements Daemon {
     }
 
     private CallFailed unanswered(
-            String target, Duration limit, boolean sent, @Nullable CallFailedException ex) {
-        final String said =
+            String target, Duration limit, boolean sent, CallFailedException ex) {
+        return new CallFailed(
                 "porelod did not answer within "
-                        + BigDecimal.valueOf(limit.toMillis(), 3)
-                                .stripTrailingZeros()
-                                .toPlainString()
+                        + DaemonGuard.seconds(limit)
                         + " seconds at "
                         + socket
                         + " to "
                         + target
-                        + ran(sent);
-        return ex == null ? new CallFailed(said) : new CallFailed(said, ex);
+                        + ran(sent),
+                ex);
     }
 
     private static String ran(boolean sent) {

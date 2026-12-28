@@ -1,0 +1,2 @@
+title: 'A tool call made while porelod is not there, as during its restart, is tried again for up to 10 seconds times the services factor and answered once porelod is back; a call that was sent is never sent again. After 5 calls in a row without an answer further ones are refused at once for 10 seconds times the retries factor. Each failed try is named on standard error.'
+type: added

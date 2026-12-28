@@ -21,6 +21,7 @@ import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import org.fuin.porelo.contracts.base.Json;
+import org.fuin.porelo.wire.LimitFactors;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -425,6 +426,41 @@ class HttpStreamsTest {
         }
     }
 
+    // Harm: a client that can neither work on nor give up while one call waits for porelod.
+    @Test
+    void whileOneCallWaitsToBeTriedAgainOthersAreAnsweredAndACancelEndsIt() throws Exception {
+        Map<String, StandInDaemon.Method> methods =
+                Map.of("List", (parameters, replies) -> replies.last(Map.of("tasks", List.of())));
+        // The first pause takes ten seconds.
+        start(methods, LimitFactors.parse("services=4,retries=100"));
+        daemon.close();
+
+        try (SocketChannel waiting = connect()) {
+            send(waiting, call(7, "List", "p-7"), true);
+            InputStream in = Channels.newInputStream(waiting);
+            head(in);
+            Thread.sleep(500);
+            daemon = new StandInDaemon(directory, StandInDaemon.document(), methods);
+
+            assertThat(asked(onceCall(8, "List")))
+                    .as("another call is answered meanwhile")
+                    .contains("structuredContent");
+            String cancelled =
+                    asked(
+                            "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\","
+                                    + "\"params\":{\"requestId\":7}}");
+            long begun = System.nanoTime();
+            String rest = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+
+            assertThat(cancelled).as("the cancel taken").startsWith("HTTP/1.1 202 ");
+            assertThat(rest).as("it waited until the cancel, and has no answer").isEmpty();
+            assertThat(Duration.ofNanos(System.nanoTime() - begun))
+                    .as("the waiting call ends at once")
+                    .isLessThan(Duration.ofSeconds(4));
+            assertThat(daemon.calls).as("the cancelled call was never sent").hasSize(1);
+        }
+    }
+
     private void awaitCalls(int count) throws InterruptedException {
         long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
         while (daemon.calls.size() < count) {
@@ -456,11 +492,16 @@ class HttpStreamsTest {
     }
 
     private void start(Map<String, StandInDaemon.Method> methods) throws Exception {
+        start(methods, LimitFactors.DEFAULT);
+    }
+
+    private void start(Map<String, StandInDaemon.Method> methods, LimitFactors limits)
+            throws Exception {
         Files.setPosixFilePermissions(directory, PosixFilePermissions.fromString("rwx------"));
         Map<String, StandInDaemon.Method> all = new java.util.HashMap<>(methods);
         daemon = new StandInDaemon(directory, StandInDaemon.document(), all);
         socket = directory.resolve("task.sock");
-        McpSession session = new McpSession(StandInDaemon.tools(), daemon.reached(), "0");
+        McpSession session = new McpSession(StandInDaemon.tools(), daemon.reached(limits), "0");
         server =
                 new McpHttpServer(
                         socket,

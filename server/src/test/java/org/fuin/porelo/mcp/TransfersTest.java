@@ -215,7 +215,7 @@ class TransfersTest {
     void aBrokenHandInNamesNoPathOfTheMachine() {
         planner.gives("application/zip", null, "attachment; filename=a.zip", "bytes");
         final TaskFiles.Asking broken =
-                (method, part) -> {
+                (method, part, cancellation) -> {
                     throw new CallFailed("The daemon at /run/user/1000/x.sock gave no answer");
                 };
 
@@ -282,7 +282,7 @@ class TransfersTest {
     void twoFilesFetchedAtOnceAreHandedInOneAfterTheOther() throws Exception {
         final List<String> order = java.util.Collections.synchronizedList(new ArrayList<>());
         final TaskFiles.Asking slow =
-                (method, part) -> {
+                (method, part, cancellation) -> {
                     order.add((String) part.get("name"));
                     try {
                         Thread.sleep(100);
@@ -317,7 +317,7 @@ class TransfersTest {
         planner.bytes = random(3 * TaskFiles.PART);
         final AtomicInteger refusals = new AtomicInteger();
         final TaskFiles.Asking resuming =
-                (method, part) -> {
+                (method, part, cancellation) -> {
                     parts.add(part);
                     if (refusals.getAndIncrement() == 0) {
                         throw outOfOrder(TaskFiles.PART);
@@ -333,7 +333,7 @@ class TransfersTest {
 
         parts.clear();
         final TaskFiles.Asking never =
-                (method, part) -> {
+                (method, part, cancellation) -> {
                     parts.add(part);
                     throw outOfOrder(TaskFiles.PART);
                 };
@@ -354,7 +354,7 @@ class TransfersTest {
     void aRefusalOfTheDaemonsReachesTheAgentAndNoOtherNameIsTried() {
         planner.gives("application/zip", null, "attachment; filename=a.zip", "bytes");
         final TaskFiles.Asking refusing =
-                (method, part) -> {
+                (method, part, cancellation) -> {
                     parts.add(part);
                     throw new CallFailed("FileNameRefused", Map.of("name", "a.zip"));
                 };
@@ -424,7 +424,7 @@ class TransfersTest {
     private Transfers task() {
         return Transfers.of(
                 new TaskFiles(
-                        (method, part) -> {
+                        (method, part, cancellation) -> {
                             assertThat(method).isEqualTo("HandInFetched");
                             parts.add(part);
                             return taken(part);

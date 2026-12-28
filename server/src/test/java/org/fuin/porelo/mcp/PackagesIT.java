@@ -257,6 +257,7 @@ class PackagesIT {
                         "org.fuin.porelo:porelo-planner-client",
                         "org.fuin.porelo:porelo-telemetry",
                         "org.fuin.porelo:porelo-forge-http",
+                        "dev.failsafe:failsafe",
                         "org.jspecify:jspecify");
         assertThat(notices)
                 .as("the full Apache-2.0 and LGPL-3.0 texts the bill names for them")

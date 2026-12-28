@@ -22,6 +22,8 @@
         <porelo.version>0.5.2-SNAPSHOT</porelo.version>
         <!-- The planner's sockets and its task form, held by the planner alone. -->
         <porelo-planner-client.version>0.1.0-SNAPSHOT</porelo-planner-client.version>
+        <!-- Tries a call that never reached the daemon again, and refuses calls while the daemon is down. -->
+        <failsafe.version>3.3.2</failsafe.version>
         <!-- The version without -SNAPSHOT, as the packages name it; check-package-version holds both packages to the
              project's version, so a value left behind here fails the build. -->
         <package.version>0.1.0</package.version>
@@ -65,6 +67,11 @@
             <groupId>org.fuin.porelo</groupId>
             <artifactId>porelo-telemetry</artifactId>
             <version>${porelo-telemetry.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>dev.failsafe</groupId>
+            <artifactId>failsafe</artifactId>
+            <version>${failsafe.version}</version>
         </dependency>
         <dependency>
             <groupId>org.jspecify</groupId>

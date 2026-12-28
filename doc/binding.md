@@ -67,6 +67,26 @@ by `porelod` alone; `porelo-mcp` passes every answer and refusal on as it came.
 - A call past its limit is a [broken call](#tools) whose message says `porelod did not answer within <n> seconds`, names
   the socket, and says whether the call was sent and so may have run, or was not sent. The daemon goes on with a `Stop`
   whose caller is gone.
+- **A call that never reached the daemon is tried again**: when the connect fails before its limit is over, as while
+  `porelod` restarts, `porelo-mcp` tries again after a pause of 200 milliseconds that doubles up to 2 seconds, each times
+  `retries`, for at most 10 seconds times `services`. A pause is at most half that time, and is then varied by up to
+  a fifth.
+  - All tries and pauses together stay within the call's own limit above; a `Start` has the limit until the daemon is
+    shown to take calls, and once more for its own connect.
+  - A call of which anything was sent is never sent again, whatever its method.
+  - A cancel ends a pause, and nothing is sent after it. While one call waits, others go on.
+  - This holds for the first question at the start too, so `serve` and `tasks` take up to 10 seconds times `services`
+    to say that no daemon is there. `--check` asks once.
+- **A daemon that is down is answered for at once**: after 5 calls in a row without an answer every further one is
+  refused without a connect, for 10 seconds times `retries`. The refusal is a [broken call](#tools) that names the
+  count, the time until the daemon is asked again and the last failure, and says that the call was not sent.
+  - Then one call is let through at a time. Any answer to it, a refusal by name too, ends the refusing; a failure begins
+    it anew. A `Start` counts as answered with the answer to `Info`, a stream with its first one.
+  - A call counts once, however often it was tried; one that a cancel ended does not count.
+- **Failed tries are said on standard error**, each in one line with the call's name, the number of the try, how long it
+  took, a fixed word for the failure, with the system's own words when the connect failed, and the pause that follows.
+  So are the beginning and the end of the refusing. A call answered at its first try has no line, and no line holds a
+  parameter or an answer.
 
 ## The MCP socket
 

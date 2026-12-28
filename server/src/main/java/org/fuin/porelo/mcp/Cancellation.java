@@ -1,7 +1,10 @@
 package org.fuin.porelo.mcp;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Whether a streamed call was cancelled, and what ends it then: the daemon connection it reads,
@@ -44,6 +47,24 @@ final class Cancellation {
         }
         // Outside the lock: an action may block a moment, closing a socket.
         actions.forEach(Runnable::run);
+    }
+
+    /**
+     * Waits, unless the call is cancelled, which ends the wait at once.
+     *
+     * @param time How long.
+     * @return Whether the call goes on: {@code false} when it was cancelled or the thread was
+     *     interrupted.
+     */
+    boolean pause(Duration time) {
+        final CountDownLatch ended = new CountDownLatch(1);
+        onCancel(ended::countDown);
+        try {
+            return !ended.await(time.toNanos(), TimeUnit.NANOSECONDS);
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
     }
 
     /**

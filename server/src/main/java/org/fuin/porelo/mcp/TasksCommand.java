@@ -35,7 +35,13 @@ final class TasksCommand {
         final Tracing tracing =
                 new Tracing(
                         telemetry, Tracing.Mode.TASKS, null, environment.get(Tracing.STARTED_IN));
-        final SocketDaemon daemon = new SocketDaemon(socket, arguments.limits(), tracing);
+        final SocketDaemon daemon =
+                new SocketDaemon(
+                        socket,
+                        arguments.limits(),
+                        tracing,
+                        (printed, exported) ->
+                                err.say("porelo-mcp: " + printed, "porelo-mcp: " + exported));
         final OpenApiTools.DaemonDescription description;
         try {
             description = daemon.describe(err);

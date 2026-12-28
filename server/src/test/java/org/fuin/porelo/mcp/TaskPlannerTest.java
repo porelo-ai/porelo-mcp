@@ -1509,7 +1509,8 @@ class TaskPlannerTest {
         Path at = Files.createTempDirectory(directory, "d");
         daemon = new StandInDaemon(at, document, methods);
         closing.add(daemon);
-        SocketDaemon socket = new SocketDaemon(daemon.socket(), limits, tracing);
+        SocketDaemon socket =
+                new SocketDaemon(daemon.socket(), limits, tracing, Lines.printed(System.err));
         OpenApiTools.DaemonDescription described = socket.describe(Lines.printed(System.err));
         TaskSigner signer = new TaskSigner(socket, task);
         return new TaskTools(

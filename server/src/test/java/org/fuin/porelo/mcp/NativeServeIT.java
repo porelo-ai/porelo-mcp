@@ -429,6 +429,73 @@ class NativeServeIT {
         }
     }
 
+    // Harm: the native executable alone lacking what the library needs, so that a call made while
+    // porelod restarts ends it, or none is refused while porelod is down.
+    @Test
+    void aCallIsTriedAgainAndADaemonThatIsDownIsAnsweredForAtOnce() throws Exception {
+        Map<String, StandInDaemon.Method> methods =
+                Map.of(
+                        "List",
+                        (parameters, replies) -> replies.last(Map.of("tasks", List.of())),
+                        "Show",
+                        (parameters, replies) -> replies.breakOff());
+        StandInDaemon first = new StandInDaemon(directory, StandInDaemon.document(), methods);
+        Path mcp = Files.createDirectory(directory.resolve("mcp"));
+        Files.setPosixFilePermissions(mcp, PosixFilePermissions.fromString("rwx------"));
+        Path socket = mcp.resolve("t.sock");
+        Process process =
+                new ProcessBuilder(
+                                executable(),
+                                "serve",
+                                "--task",
+                                "porelo-walk357_t-1",
+                                "--socket",
+                                socket.toString(),
+                                "--daemon-socket",
+                                first.socket().toString())
+                        .start();
+        try (OutputStream in = process.getOutputStream()) {
+            in.write((McpHttpServerTest.TOKEN + "\n").getBytes(StandardCharsets.US_ASCII));
+        }
+        try {
+            ServeCommandTest.Started started = new ServeCommandTest.Started(process);
+            started.awaitReady();
+            first.close();
+            var waiting =
+                    java.util.concurrent.CompletableFuture.supplyAsync(
+                            () -> called(socket, "List"));
+            started.awaitError("List: try 1 failed");
+            try (var back = new StandInDaemon(directory, StandInDaemon.document(), methods)) {
+                assertThat(waiting.get(20, TimeUnit.SECONDS))
+                        .as("answered once porelod is back")
+                        .contains("structuredContent");
+                for (int i = 0; i < 5; i++) {
+                    called(socket, "Show");
+                }
+
+                assertThat(called(socket, "List"))
+                        .as("refused after five calls without an answer")
+                        .contains("5 calls in a row");
+                assertThat(back.calls).as("and not sent").hasSize(6);
+            }
+        } finally {
+            first.close();
+            process.destroyForcibly();
+        }
+    }
+
+    private static String called(Path socket, String tool) {
+        try {
+            return request(
+                    socket,
+                    McpHttpServerTest.post(
+                            ContractToolsTest.request(1, "tools/call", Map.of("name", tool)),
+                            "Bearer " + McpHttpServerTest.TOKEN));
+        } catch (Exception ex) {
+            throw new IllegalStateException(ex);
+        }
+    }
+
     // Harm: a client over stdio that reads a line of the dump as a message and ends the session.
     @Test
     void sigquitWritesNothingButProtocolToTheStandardOutputOfStdio() throws Exception {

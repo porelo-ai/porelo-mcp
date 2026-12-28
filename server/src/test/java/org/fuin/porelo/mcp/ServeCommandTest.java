@@ -600,6 +600,19 @@ class ServeCommandTest {
             throw new AssertionError("no ready line; errors: " + errors());
         }
 
+        /** Waits until standard error holds the given words. */
+        void awaitError(String words) throws InterruptedException {
+            for (int i = 0; i < 400; i++) {
+                synchronized (err) {
+                    if (err.toString().contains(words)) {
+                        return;
+                    }
+                }
+                Thread.sleep(25);
+            }
+            throw new AssertionError("standard error never said: " + words);
+        }
+
         String output() throws InterruptedException {
             outReader.join(5_000);
             synchronized (out) {

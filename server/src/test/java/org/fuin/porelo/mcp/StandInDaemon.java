@@ -60,6 +60,11 @@ final class StandInDaemon implements AutoCloseable {
             answering.raw(200, List.of(), text.getBytes(StandardCharsets.UTF_8));
         }
 
+        /** Begins the stream and closes the connection within its first event. */
+        void breakOffInFirstEvent() throws IOException {
+            answering.breakOffInEvent("more", "{\"tasks\":[]}", 3);
+        }
+
         /** Closes the connection with the answer or the stream unfinished. */
         void breakOff() {
             answering.breakOff();
@@ -301,7 +306,8 @@ final class StandInDaemon implements AutoCloseable {
     }
 
     private SocketDaemon reached(LimitFactors limits, Tracing tracing) {
-        final SocketDaemon daemon = new SocketDaemon(socket(), limits, tracing);
+        final SocketDaemon daemon =
+                new SocketDaemon(socket(), limits, tracing, Lines.printed(System.err));
         daemon.describe(Lines.printed(System.err));
         return daemon;
     }

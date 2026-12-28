@@ -7,6 +7,7 @@ What holds and why: one row per decision, and its full text below.
 | MCP layer | [MCP is spoken by a small layer of its own, not by an SDK](#mcp-is-spoken-by-a-small-layer-of-its-own-not-by-an-sdk) |
 | MCP version | [It speaks both eras: `initialize` up to `2025-11-25`, and `2026-07-28`](#it-speaks-both-eras-initialize-up-to-2025-11-25-and-2026-07-28) |
 | Daemon and planner | [The daemon and the planner are called by one plain call of porelo-contracts](#the-daemon-and-the-planner-are-called-by-one-plain-call-of-porelo-contracts) |
+| A daemon that is not there | [A call that never reached the daemon is tried again, by Failsafe](#a-call-that-never-reached-the-daemon-is-tried-again-by-failsafe) |
 | Files | [The working folder is guarded by system calls](#the-working-folder-is-guarded-by-system-calls) |
 
 ## MCP is spoken by a small layer of its own, not by an SDK
@@ -119,6 +120,24 @@ called by Java's foreign function interface in one class, `SystemCalls`.
 - A kernel without `openat2`, before Linux 5.6, gets no file tool that works rather than a weaker guard.
 
 What would change the answer: a Java API that opens beneath a folder without following links.
+
+## A call that never reached the daemon is tried again, by Failsafe
+
+`porelo-mcp` lives as long as its task or its client, so it meets a `porelod` that restarts or is down. The pauses
+between tries and the refusing after several failures come from `dev.failsafe:failsafe`.
+
+- Only a call of which nothing was sent is tried again. The HTTP client says so exactly, and nothing else tells a
+  `Start` that began from one that did not, so no list of methods that may be repeated is needed.
+- A measured `porelod` takes connections again about 1 second after a restart and 3 seconds after a crash, whose unit
+  waits 2 seconds, so 10 seconds of tries bridge both.
+- Failsafe is one jar of 144 KB under Apache-2.0 without a dependency, and uses no reflection, so the native executable
+  needs no reachability metadata for it.
+- Its breaker and its retry are asked step by step, not wrapped around a call. A wrapped call would hold the one trial
+  until a `Start` or a stream ends, count a cancelled call as answered, and sleep where a cancel does not reach it.
+- Failsafe hands back no permit of a trial that said nothing, so after a cancelled one the breaker is opened and half
+  opened anew.
+
+What would change the answer: a daemon that tells a repeated call from a new one.
 
 ## The planner's sockets and forms come from the planner's client
 

@@ -7,7 +7,8 @@ the planner's own sockets.
 
 - Besides the JSpecify annotations, it depends on `porelo-contracts-http`, for HTTP to the daemon and the planner, on
   `porelo-contracts-base`, for JSON, on `porelo-wire`, for the limits, and on the planner's `porelo-planner-client`,
-  which finds and checks the planner's sockets and builds its task form; why no MCP SDK is in
+  which finds and checks the planner's sockets and builds its task form. Failsafe paces the tries of a call that
+  never reached the daemon; why it is taken, and why no MCP SDK is in
   [doc/decisions.md](../doc/decisions.md). It uses no other Porelo package, which `PackageRelationsTest` holds against
   the pom's direct dependencies.
 - Its tests run against a stand-in daemon serving the document from porelo-contracts' jar, and a stand-in planner on
