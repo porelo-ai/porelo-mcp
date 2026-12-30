@@ -14,8 +14,14 @@ by `porelod` alone; `porelo-mcp` passes every answer and refusal on as it came.
 - `<dir>` is `$XDG_RUNTIME_DIR/porelo/mcp`, made by `porelod` with mode `0700`. `porelod` removes a stale socket of the
   task before a start or a resume.
 - `--task` is the task's container. It names the process in its log and in `task status`, and is never sent to the
-  daemon. On a socket that signs for the planner it must be the container of the principal the daemon signs as:
-  `porelo-<project>_<task>`, or for the project `porelo` `porelo_<task>`, and `porelo-<task>` for one made before.
+  daemon.
+- Porelo sets `PORELO_TASK_PRINCIPAL` in the process's environment, at every start and resume, to the task's principal,
+  `task:<project>:<task>` with the full names, as `SignFor` answers it. On a socket that signs for the planner the
+  principal signed must be this one. A value that is no such principal, the empty one included, exits 2 before the token
+  is read. It is no option, so a `porelo-mcp` that does not know it serves all the same.
+  - Where it is not set, the principal signed must fit the container instead: `porelo-<project>_<task>`, or for the
+    project `porelo` `porelo_<task>`, and `porelo-<task>` for one made before. A task whose container holds a short name
+    is then refused the planner's tools.
 - `--limits` is the limits line of porelo's `doc/limits.md`, read by `LimitFactors` of `porelo-wire`:
   - Each connection's deadline is 30 seconds times `services`, for the client to send its request and, apart, to
     take its answer. It never runs while a call waits for the daemon, which has
@@ -24,7 +30,7 @@ by `porelod` alone; `porelo-mcp` passes every answer and refusal on as it came.
   - A refused line exits 64 with `porelo-mcp: --limits: <what is wrong>` on standard error before anything else is
     done. The option without a value, or given twice, is a wrong argument and exits 2.
 - The start goes in this order, and nothing of a later step happens when an earlier one failed:
-  1. the arguments are read;
+  1. the arguments and `PORELO_TASK_PRINCIPAL` are read;
   2. the token is read from standard input;
   3. the daemon's description is read from the daemon socket;
   4. `--socket` is checked and bound;
@@ -202,7 +208,7 @@ a client can tell which build it talks to.
   |---|---|---|
   | 0 | stopped on `SIGTERM` or `SIGINT` | stopped |
   | 1 | failed while running, after `ready` | failed, with the code |
-  | 2 | refused at start: wrong arguments, a refused token, or a socket path or directory refused | failed, with the code |
+  | 2 | refused at start: wrong arguments, a refused `PORELO_TASK_PRINCIPAL` or token, or a socket path or directory refused | failed, with the code |
   | 3 | the daemon socket was not reachable, or its description not readable, before `ready` | could not reach its daemon socket, with the code |
   | 64 | refused at start: the limits line | failed, with the code |
 
@@ -458,8 +464,8 @@ never a tool, and the tool answers `/porelo/files/<name>`.
     certificate, and the principal `task:<project>:<task>`.
   - The request carries `Porelo-Task-Signature: porelo-service-planner-task-request-1;t=<time>;n=<nonce>;s=<SSHSIG>`,
     nonce and SSHSIG blob in base64url without padding.
-  - A principal outside Porelo's project and task name forms, or of a task whose container is not `--task`, is refused
-    and nothing is sent. Those forms hold no `_`, so each container names one principal alone.
+  - A principal outside Porelo's project and task name forms, or of a task other than the one served, as
+    [the start](#start-for-a-task) names it, is refused and nothing is sent.
 - **The project.** Only the planner's operations marked `x-mcp: true` that take a `project` path parameter are tools.
   `project` is left out of each tool's input, a call naming it is refused as `InvalidArgument`, and every call's path
   names the project of the principal, so a task never names another project.

@@ -47,6 +47,13 @@ final class ServeCommand {
         final Tracing tracing =
                 new Tracing(
                         telemetry, Tracing.Mode.SERVE, task, environment.get(Tracing.STARTED_IN));
+        final @Nullable String principal;
+        try {
+            principal = TaskSigner.expected(environment);
+        } catch (StartRefused ex) {
+            err.say(named + ex.getMessage(), named + "the task's principal was refused");
+            return Main.REFUSED;
+        }
         final Path socket;
         final SocketDaemon daemon;
         try {
@@ -84,7 +91,7 @@ final class ServeCommand {
                             ? taskTools(
                                     description,
                                     daemon,
-                                    task,
+                                    new TaskSigner(daemon, task, principal),
                                     arguments.limits(),
                                     err,
                                     environment,
@@ -164,12 +171,11 @@ final class ServeCommand {
     private static Toolbox taskTools(
             OpenApiTools.DaemonDescription description,
             SocketDaemon daemon,
-            String task,
+            TaskSigner signer,
             LimitFactors limits,
             Lines err,
             Map<String, String> environment,
             Tracing tracing) {
-        final TaskSigner signer = new TaskSigner(daemon, task);
         return new TaskTools(
                 description.tools(),
                 daemon,

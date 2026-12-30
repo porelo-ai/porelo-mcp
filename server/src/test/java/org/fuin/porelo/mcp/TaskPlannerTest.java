@@ -43,6 +43,9 @@ class TaskPlannerTest {
 
     private StandInPlanner planner;
 
+    /** The principal Porelo starts the process with, {@code null} for one that names none. */
+    private @org.jspecify.annotations.Nullable String started;
+
     /** The daemon of the session opened last. */
     private StandInDaemon daemon;
 
@@ -947,6 +950,41 @@ class TaskPlannerTest {
         assertThat(planner.callers).as("no signed request reaches the planner").isEmpty();
     }
 
+    // Harm: a task whose container holds a short name of its project or its own left without the
+    // planner's tools.
+    @Test
+    void aTaskWithAShortNameReachesThePlannerByThePrincipalItWasStartedWith() throws Exception {
+        started = PRINCIPAL;
+        McpSession session =
+                session(Map.of("SignFor", keys.signFor()), this::sockets, "porelo-w_c");
+
+        assertThat(tools(session))
+                .as("the planner's tools offered")
+                .anyMatch(tool -> tool.get("name").equals("getStory"));
+        Map<?, ?> answer = result(session.handle(call(5, "getStory", Map.of("story", "story-a"))));
+        assertThat(answer.get("isError")).as("answered: %s", answer).isEqualTo(false);
+        assertThat(planner.callers).as("signed as the task").containsOnly(PRINCIPAL);
+    }
+
+    // Harm: a call signed as another task passing because the container's name fits it.
+    @ParameterizedTest
+    @ValueSource(strings = {"task:walk357:other", "task:other:coord", "task:walk357:coord-2"})
+    void aPrincipalOtherThanTheOneStartedWithIsRefusedThoughTheContainerFitsIt(String other)
+            throws Exception {
+        started = other;
+        McpSession session =
+                session(Map.of("SignFor", keys.signFor()), this::sockets, "porelo-walk357_coord");
+
+        Map<?, ?> error = error(session.handle(call(5, "getStory", Map.of("story", "story-a"))));
+
+        assertThat((String) error.get("message"))
+                .as("names the principal signed and the one served")
+                .contains("NOT_SIGNED")
+                .contains(PRINCIPAL)
+                .contains(other);
+        assertThat(planner.callers).as("no signed request reaches the planner").isEmpty();
+    }
+
     // Harm: a planner's tool that hangs on a porelod that takes the signing and never answers it.
     @Test
     @org.junit.jupiter.api.Timeout(20)
@@ -1560,7 +1598,7 @@ class TaskPlannerTest {
         SocketDaemon socket =
                 new SocketDaemon(daemon.socket(), limits, tracing, Lines.printed(System.err));
         OpenApiTools.DaemonDescription described = socket.describe(Lines.printed(System.err));
-        TaskSigner signer = new TaskSigner(socket, task);
+        TaskSigner signer = new TaskSigner(socket, task, started);
         return new TaskTools(
                 described.tools(),
                 socket,

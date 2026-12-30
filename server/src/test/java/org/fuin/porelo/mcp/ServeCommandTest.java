@@ -17,6 +17,8 @@ import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * {@code porelo-mcp serve} as the daemon starts it: in a process of its own, by the binding's order
@@ -328,6 +330,39 @@ class ServeCommandTest {
                 false);
     }
 
+    // Harm: the principal Porelo names never read, so a task with a short name stays without the
+    // planner's tools.
+    @Test
+    void aTaskWithAShortNameIsServedByThePrincipalPoreloNames() throws Exception {
+        String java = ProcessHandle.current().info().command().orElseThrow();
+        servesThePlannerSignedByTheTaskKey(
+                directory,
+                List.of(java, "-cp", System.getProperty("java.class.path"), Main.class.getName()),
+                processes,
+                StandInDaemon.signing(),
+                true,
+                "porelo-w_t",
+                Map.of(TaskSigner.TASK_PRINCIPAL, "task:walk357:t-1"));
+    }
+
+    // Harm: a principal that names no task taken for none, and the weaker check made in silence.
+    @ParameterizedTest
+    @ValueSource(strings = {"", "walk357:t-1", "task:walk357:t_1", "task:walk357:t-1\nready"})
+    void aPrincipalThatNamesNoTaskExitsTwoBeforeReady(String principal) throws Exception {
+        Path socket = mcpDirectory().resolve("t.sock");
+        Started started =
+                start(
+                        socket,
+                        directory.resolve("no-daemon.sock"),
+                        TOKEN + "\n",
+                        Map.of(TaskSigner.TASK_PRINCIPAL, principal));
+
+        assertThat(started.process.waitFor(20, TimeUnit.SECONDS)).as("it exits").isTrue();
+        assertThat(started.process.exitValue()).as("refused").isEqualTo(2);
+        assertThat(started.output()).as("no ready").doesNotContain("ready");
+        assertThat(started.errors()).as("names the variable").contains(TaskSigner.TASK_PRINCIPAL);
+    }
+
     /**
      * As above, on a daemon socket that describes {@code described}; {@code daemonTools} says
      * whether the daemon's own tools are listed beside the planner's.
@@ -338,6 +373,26 @@ class ServeCommandTest {
             List<Process> processes,
             String described,
             boolean daemonTools)
+            throws Exception {
+        servesThePlannerSignedByTheTaskKey(
+                directory,
+                program,
+                processes,
+                described,
+                daemonTools,
+                "porelo-walk357_t-1",
+                Map.of());
+    }
+
+    /** As above, for the given container, with more variables in the process's environment. */
+    private static void servesThePlannerSignedByTheTaskKey(
+            Path directory,
+            List<String> program,
+            List<Process> processes,
+            String described,
+            boolean daemonTools,
+            String container,
+            Map<String, String> environment)
             throws Exception {
         Path keyDirectory =
                 PlannerCommandTest.owned(Files.createDirectory(directory.resolve("keys")));
@@ -364,7 +419,7 @@ class ServeCommandTest {
                     List.of(
                             "serve",
                             "--task",
-                            "porelo-walk357_t-1",
+                            container,
                             "--socket",
                             socket.toString(),
                             "--daemon-socket",
@@ -374,6 +429,7 @@ class ServeCommandTest {
                     .keySet()
                     .removeIf(name -> !name.equals("PATH") && !name.equals("HOME"));
             builder.environment().put("XDG_RUNTIME_DIR", runtime.toString());
+            builder.environment().putAll(environment);
             Process process = builder.start();
             processes.add(process);
             try (OutputStream in = process.getOutputStream()) {

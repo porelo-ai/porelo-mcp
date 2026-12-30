@@ -13,10 +13,16 @@ import org.jspecify.annotations.Nullable;
  * go to {@code SignFor} for the service {@value #SERVICE} on the task's daemon socket, bound to the
  * planner's run by their eighth field, and its armored SSHSIG comes back in {@code
  * Porelo-Task-Signature}. The principal the daemon answers names the task's project, which fills
- * every tool's {@code project}; it must name the task whose container {@code --task} gives, so it
- * never changes.
+ * every tool's {@code project}; it must be the one Porelo started this process for, so it never
+ * changes.
  */
 final class TaskSigner implements PlannerClient.Signer {
+
+    /**
+     * The variable Porelo names the served task's principal in, since a container's name may hold a
+     * short name of the project or the task.
+     */
+    static final String TASK_PRINCIPAL = "PORELO_TASK_PRINCIPAL";
 
     /** The daemon's call that signs for a service the task's project lists. */
     static final String NAME = "SignFor";
@@ -29,7 +35,7 @@ final class TaskSigner implements PlannerClient.Signer {
 
     /**
      * A task's principal, its project and task in Porelo's own name forms, which hold no {@code _}:
-     * so each container names one principal alone.
+     * so without short names each container names one principal alone.
      */
     private static final Pattern PRINCIPAL =
             Pattern.compile("task:([a-z0-9][a-z0-9-]{0,62}):([a-z0-9](?:[a-z0-9-]*[a-z0-9])?)");
@@ -44,6 +50,8 @@ final class TaskSigner implements PlannerClient.Signer {
 
     private final String container;
 
+    private final @Nullable String expected;
+
     private volatile @Nullable String principal;
 
     /**
@@ -51,10 +59,28 @@ final class TaskSigner implements PlannerClient.Signer {
      *
      * @param daemon The task's own daemon socket.
      * @param container The container of the task this process serves, as {@code --task} names it.
+     * @param expected The task's principal as {@link #expected} reads it, or {@code null} to hold
+     *     the signed one against the container's name.
      */
-    TaskSigner(Daemon daemon, String container) {
+    TaskSigner(Daemon daemon, String container, @Nullable String expected) {
         this.daemon = daemon;
         this.container = container;
+        this.expected = expected;
+    }
+
+    /**
+     * The served task's principal, as Porelo names it at the start.
+     *
+     * @param environment The process's environment.
+     * @return The principal, or {@code null} from a Porelo that names none.
+     * @throws StartRefused When the value is no task's principal.
+     */
+    static @Nullable String expected(Map<String, String> environment) throws StartRefused {
+        final String given = environment.get(TASK_PRINCIPAL);
+        if (given != null && !PRINCIPAL.matcher(given).matches()) {
+            throw new StartRefused(TASK_PRINCIPAL + " names no task: " + Json.write(given));
+        }
+        return given;
     }
 
     @Override
@@ -116,8 +142,15 @@ final class TaskSigner implements PlannerClient.Signer {
         if (!matched.matches()) {
             throw notSigned(NAME + " named the principal " + Json.write(named));
         }
-        if (!isContainerOf(matched.group(1), matched.group(2))) {
-            throw notSigned(NAME + " signed as " + named + ", not as the task " + container);
+        if (expected != null
+                ? !named.equals(expected)
+                : !isContainerOf(matched.group(1), matched.group(2))) {
+            throw notSigned(
+                    NAME
+                            + " signed as "
+                            + named
+                            + ", not as the task "
+                            + (expected != null ? expected : container));
         }
         principal = named;
     }
