@@ -899,6 +899,54 @@ class TaskPlannerTest {
         assertThat(planner.callers).as("no signed request reaches the planner").isEmpty();
     }
 
+    // Harm: a task of the project porelo, whose container says the name once, left without the
+    // planner's tools; one made before that spelling is named porelo-<task>.
+    @ParameterizedTest
+    @ValueSource(strings = {"porelo_coord", "porelo-coord"})
+    void aTaskOfTheProjectPoreloReachesThePlannersTools(String served) throws Exception {
+        TaskKeys own =
+                new TaskKeys(
+                        PlannerCommandTest.owned(Files.createDirectory(directory.resolve("own"))),
+                        "task:porelo:coord");
+        planner.certifiers = own.allowed();
+        McpSession session = session(Map.of("SignFor", own.signFor()), this::sockets, served);
+
+        assertThat(tools(session))
+                .as("the planner's tools offered")
+                .anyMatch(tool -> tool.get("name").equals("getStory"));
+        Map<?, ?> answer = result(session.handle(call(5, "getStory", Map.of("story", "story-a"))));
+        assertThat(answer.get("isError")).as("answered: %s", answer).isEqualTo(false);
+        assertThat(planner.callers)
+                .as("signed as the task of the project porelo")
+                .containsOnly("task:porelo:coord");
+    }
+
+    // Harm: a task of the project porelo signed for as another of its tasks, or a task of another
+    // project taken for one of it, and the other way round.
+    @ParameterizedTest
+    @CsvSource({
+        "task:porelo:coord, porelo_other",
+        "task:porelo:coord, porelo-other",
+        "task:porelo:coord, porelo-porelo_coord",
+        "task:porelo:coord, porelo-walk357_coord",
+        "task:walk357:coord, porelo_coord",
+        "task:walk357:coord, porelo-coord"
+    })
+    void aPrincipalOfAnotherTaskThanThePoreloOneServedIsRefused(String principal, String served)
+            throws Exception {
+        McpSession session =
+                session(Map.of("SignFor", keys.signFor(() -> principal)), this::sockets, served);
+
+        Map<?, ?> error = error(session.handle(call(5, "getStory", Map.of("story", "story-a"))));
+
+        assertThat((String) error.get("message"))
+                .as("names the principal and the task served")
+                .contains("NOT_SIGNED")
+                .contains(principal)
+                .contains(served);
+        assertThat(planner.callers).as("no signed request reaches the planner").isEmpty();
+    }
+
     // Harm: a planner's tool that hangs on a porelod that takes the signing and never answers it.
     @Test
     @org.junit.jupiter.api.Timeout(20)

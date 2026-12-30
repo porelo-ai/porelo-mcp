@@ -34,8 +34,11 @@ final class TaskSigner implements PlannerClient.Signer {
     private static final Pattern PRINCIPAL =
             Pattern.compile("task:([a-z0-9][a-z0-9-]{0,62}):([a-z0-9](?:[a-z0-9-]*[a-z0-9])?)");
 
-    /** How the daemon names a task's container: this prefix, the project, {@code _}, the task. */
+    /** Begins a task's container: then the project, {@code _} and the task. */
     private static final String CONTAINER_PREFIX = "porelo-";
+
+    /** The project whose name and Porelo's are one word, said once in its tasks' containers. */
+    private static final String OWN_PROJECT = "porelo";
 
     private final Daemon daemon;
 
@@ -113,10 +116,20 @@ final class TaskSigner implements PlannerClient.Signer {
         if (!matched.matches()) {
             throw notSigned(NAME + " named the principal " + Json.write(named));
         }
-        if (!(CONTAINER_PREFIX + matched.group(1) + "_" + matched.group(2)).equals(container)) {
+        if (!isContainerOf(matched.group(1), matched.group(2))) {
             throw notSigned(NAME + " signed as " + named + ", not as the task " + container);
         }
         principal = named;
+    }
+
+    /** Whether the task served is the one named, by Porelo's own form of a container's name. */
+    private boolean isContainerOf(String project, String task) {
+        if (project.equals(OWN_PROJECT)) {
+            // A task made before the shorter form keeps its name, porelo-<task>.
+            return container.equals(OWN_PROJECT + "_" + task)
+                    || container.equals(CONTAINER_PREFIX + task);
+        }
+        return container.equals(CONTAINER_PREFIX + project + "_" + task);
     }
 
     private static Planner.Unavailable notSigned(String why) {

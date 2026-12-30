@@ -14,7 +14,8 @@ by `porelod` alone; `porelo-mcp` passes every answer and refusal on as it came.
 - `<dir>` is `$XDG_RUNTIME_DIR/porelo/mcp`, made by `porelod` with mode `0700`. `porelod` removes a stale socket of the
   task before a start or a resume.
 - `--task` is the task's container. It names the process in its log and in `task status`, and is never sent to the
-  daemon. On a socket that signs for the planner it must be the container of the principal the daemon signs as.
+  daemon. On a socket that signs for the planner it must be the container of the principal the daemon signs as:
+  `porelo-<project>_<task>`, or for the project `porelo` `porelo_<task>`, and `porelo-<task>` for one made before.
 - `--limits` is the limits line of porelo's `doc/limits.md`, read by `LimitFactors` of `porelo-wire`:
   - Each connection's deadline is 30 seconds times `services`, for the client to send its request and, apart, to
     take its answer. It never runs while a call waits for the daemon, which has
