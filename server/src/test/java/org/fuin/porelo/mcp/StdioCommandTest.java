@@ -260,6 +260,33 @@ class StdioCommandTest {
         }
     }
 
+    // Harm: a person's client asking for the same list and discovery again before every call.
+    @Test
+    void aPersonsListAndDiscoveryMayBeKept() throws Exception {
+        Map<String, Object> modern =
+                Map.of(
+                        "_meta",
+                        Map.of(
+                                McpSession.PROTOCOL_VERSION,
+                                "2026-07-28",
+                                McpSession.CLIENT_CAPABILITIES,
+                                Map.of()));
+        try (var daemon = standIn(StandInDaemon.document(), never(List.of()), Map.of())) {
+            Ran ran =
+                    run(
+                            daemon,
+                            request(1, "tools/list", modern),
+                            request(2, "server/discover", modern));
+
+            for (int id : List.of(1, 2)) {
+                Map<?, ?> answer = (Map<?, ?>) answerTo(ran, id).get("result");
+                assertThat((java.math.BigDecimal) answer.get("ttlMs"))
+                        .as("how long answer %s holds: %s", id, ran.err)
+                        .isPositive();
+            }
+        }
+    }
+
     // Harm: one overlong message holding memory without bound, or ending the session for good.
     @Test
     void aMessageOverItsBoundIsRefusedAndTheNextOneIsAnswered() throws Exception {

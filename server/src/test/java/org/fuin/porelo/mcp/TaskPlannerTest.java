@@ -1005,6 +1005,29 @@ class TaskPlannerTest {
         assertThat(planner.callers).as("no request reaches the planner").isEmpty();
     }
 
+    // Harm: a client keeping a task's tool list while the planner's tools come and go, so it calls
+    // what is gone or never sees what came.
+    @Test
+    void aTasksListAndDiscoveryAreKeptByNoClient() throws Exception {
+        McpSession session = session(Map.of("SignFor", keys.signFor()));
+        Map<String, Object> modern =
+                Map.of(
+                        "_meta",
+                        Map.of(
+                                McpSession.PROTOCOL_VERSION,
+                                "2026-07-28",
+                                McpSession.CLIENT_CAPABILITIES,
+                                Map.of()));
+
+        for (String method : List.of("tools/list", "server/discover")) {
+            Map<?, ?> answer = result(session.handle(ContractToolsTest.request(1, method, modern)));
+
+            assertThat((java.math.BigDecimal) answer.get("ttlMs"))
+                    .as("how long %s holds", method)
+                    .isZero();
+        }
+    }
+
     // Harm: a faulty daemon's principal that reads as another project's task beside the container's
     // own, filling the planner tools' project with it, or one that writes a line of its own into
     // the log.
