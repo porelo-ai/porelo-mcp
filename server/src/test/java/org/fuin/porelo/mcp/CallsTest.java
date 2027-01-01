@@ -94,7 +94,7 @@ class CallsTest {
         McpSession session;
         try (var daemon = standIn(Map.of())) {
             missing = daemon.socket();
-            session = session(daemon);
+            session = session(daemon, SHORT);
         }
 
         Map<?, ?> response =

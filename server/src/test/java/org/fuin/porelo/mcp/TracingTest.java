@@ -26,6 +26,7 @@ import org.fuin.porelo.telemetry.Telemetry;
 import org.fuin.porelo.telemetry.TelemetryInMemory;
 import org.fuin.porelo.telemetry.TelemetryInMemory.FinishedSpan;
 import org.fuin.porelo.telemetry.TelemetryInMemory.Kind;
+import org.fuin.porelo.wire.LimitFactors;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -398,7 +399,12 @@ class TracingTest {
         Path missing = directory.resolve(PLANTED);
         for (List<String> start :
                 List.of(
-                        List.of("tasks", "--daemon-socket", missing.toString()),
+                        List.of(
+                                "tasks",
+                                "--daemon-socket",
+                                missing.toString(),
+                                "--limits",
+                                "services=0.1"),
                         List.of(
                                 "serve",
                                 "--task",
@@ -406,7 +412,9 @@ class TracingTest {
                                 "--socket",
                                 missing + ".sock",
                                 "--daemon-socket",
-                                missing.toString()))) {
+                                missing.toString(),
+                                "--limits",
+                                "services=0.1"))) {
             assertThat(start(start, Map.of(), McpHttpServerTest.TOKEN + "\n"))
                     .as("no daemon: %s", start)
                     .isEqualTo(Main.NO_DAEMON);
@@ -494,7 +502,10 @@ class TracingTest {
             throws Exception {
         StandInDaemon daemon = daemon(Map.of());
         McpSession session =
-                session(daemon, new Tracing(telemetry, Tracing.Mode.TASKS, null, null));
+                session(
+                        daemon,
+                        new Tracing(telemetry, Tracing.Mode.TASKS, null, null),
+                        LimitFactors.parse("services=0.1"));
         daemon.close();
         session.handle(call("List", Map.of(), Map.of()));
         Path runtime = StandInPlanner.owned(Files.createDirectory(directory.resolve(PLANTED)));
@@ -616,10 +627,15 @@ class TracingTest {
     }
 
     private static McpSession session(StandInDaemon daemon, Tracing tracing) throws Exception {
+        return session(daemon, tracing, LimitFactors.DEFAULT);
+    }
+
+    private static McpSession session(StandInDaemon daemon, Tracing tracing, LimitFactors limits)
+            throws Exception {
         return new McpSession(
                 Toolbox.of(
                         StandInDaemon.tools(),
-                        daemon.reached(tracing),
+                        daemon.reached(limits, tracing),
                         true,
                         StandInDaemon.read(StandInDaemon.document()).errors().keySet()),
                 "0",

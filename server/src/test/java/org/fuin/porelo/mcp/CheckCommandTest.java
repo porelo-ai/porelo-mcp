@@ -257,7 +257,7 @@ class CheckCommandTest {
                         "--daemon-socket",
                         none.toString(),
                         "--limits",
-                        "polling=0.5");
+                        "polling=0.5,services=0.1");
 
         assertThat(check.code)
                 .as("taken; the daemon is what is missing: %s", check.err)

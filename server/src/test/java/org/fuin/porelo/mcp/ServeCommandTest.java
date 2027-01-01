@@ -89,7 +89,13 @@ class ServeCommandTest {
     @Test
     void anUnreachableDaemonExitsThreeBeforeReadyWithNoSocketBound() throws Exception {
         Path socket = mcpDirectory().resolve("t.sock");
-        Started started = start(socket, directory.resolve("no-daemon.sock"), TOKEN + "\n");
+        Started started =
+                start(
+                        socket,
+                        directory.resolve("no-daemon.sock"),
+                        TOKEN + "\n",
+                        "--limits",
+                        "services=0.1");
 
         assertThat(started.process.waitFor(20, TimeUnit.SECONDS)).as("it exits").isTrue();
         assertThat(started.process.exitValue()).as("the daemon unreachable").isEqualTo(3);

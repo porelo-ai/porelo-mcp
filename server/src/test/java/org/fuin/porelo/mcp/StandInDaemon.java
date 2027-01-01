@@ -305,7 +305,8 @@ final class StandInDaemon implements AutoCloseable {
         return reached(limits, Tracing.NONE);
     }
 
-    private SocketDaemon reached(LimitFactors limits, Tracing tracing) {
+    /** The same, its calls recorded and its limits times the given factors. */
+    SocketDaemon reached(LimitFactors limits, Tracing tracing) {
         final SocketDaemon daemon =
                 new SocketDaemon(socket(), limits, tracing, Lines.printed(System.err));
         daemon.describe(Lines.printed(System.err));
