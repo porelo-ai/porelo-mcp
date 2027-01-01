@@ -50,9 +50,11 @@ jobs:
                   total=$(wc -l < all.tsv)
                   count=$(wc -l < doomed.tsv)
                   echo "$count of $total run(s) are from $BEFORE or earlier"
-                  echo "## Runs up to $BEFORE" >> "$GITHUB_STEP_SUMMARY"
-                  echo "" >> "$GITHUB_STEP_SUMMARY"
-                  echo "\`$count\` of \`$total\` runs match." >> "$GITHUB_STEP_SUMMARY"
+                  {
+                      echo "## Runs up to $BEFORE"
+                      echo ""
+                      echo "\`$count\` of \`$total\` runs match."
+                  } >> "$GITHUB_STEP_SUMMARY"
 
                   if [ "$count" -eq 0 ]; then
                       echo "nothing to do" >> "$GITHUB_STEP_SUMMARY"

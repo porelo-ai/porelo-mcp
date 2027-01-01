@@ -1,5 +1,5 @@
 # The light check of a pull request that changes only workflows, Dependabot's action moves above all: every step pinned,
-# and every workflow a file GitHub can read. It builds nothing, rents nothing, publishes nothing and holds no secret, so
+# every workflow a file GitHub can read and without a finding of actionlint. It builds nothing, rents nothing, publishes nothing and holds no secret, so
 # the operator can merge an action move on it alone. The Build leaves such a pull request to it.
 name: Workflow check
 
@@ -15,7 +15,7 @@ jobs:
     check:
         name: Workflow check
         runs-on: ubuntu-26.04
-        # Two fetches in a row, each tried again to its 15 minute deadline, and the checks.
+        # Three fetches in a row, each tried again to its 15 minute deadline, and the checks.
         timeout-minutes: 45
         steps:
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -28,6 +28,30 @@ jobs:
 
             - name: Every step pinned to a commit
               run: ./mvnw -B -q -s settings.xml -N exec:exec@check-actions
+
+            - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+              with:
+                  path: ~/.cache/porelo-pinned/actionlint
+                  key: pinned-actionlint-${{ hashFiles('.github/pins/actionlint') }}
+
+            # Every workflow, and how it calls the local actions, with their head and inputs. The steps inside a local
+            # action are not checked: actionlint does not read them.
+            - name: Every workflow passes actionlint
+              env:
+                  # The job's token, for a download from https://github.com alone; none on a host's forge.
+                  PORELO_PINNED_GITHUB_TOKEN: ${{ github.server_url == 'https://github.com' && github.token || '' }}
+              run: |
+                  set -euo pipefail
+                  . .github/actions/porelo-fetch/pinned.sh
+                  # Without shellcheck actionlint checks no script and says nothing of it.
+                  shellcheck=$(command -v shellcheck) \
+                      || { echo "::error::this runner has no shellcheck, which actionlint checks the scripts with"; exit 1; }
+                  read -r url sha256 < .github/pins/actionlint
+                  archive=$HOME/.cache/porelo-pinned/actionlint/actionlint.tar.gz
+                  pinned_fetch "$url" "$sha256" "$archive"
+                  mkdir -p "$RUNNER_TEMP/actionlint"
+                  tar -xzf "$archive" -C "$RUNNER_TEMP/actionlint" actionlint
+                  "$RUNNER_TEMP/actionlint/actionlint" -shellcheck "$shellcheck"
 
             # A file that does not load, or names no trigger or no job, is a workflow GitHub would not run.
             - name: Every workflow loads, with its triggers and jobs

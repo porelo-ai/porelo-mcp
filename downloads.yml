@@ -1,12 +1,14 @@
 # Every outside host this repository's builds fetch from, how each fetch is made, and where its pins live.
 hosts:
-  # shfmt and the GraalVM, in the pinned-jdk action.
+  # shfmt and the GraalVM, in the pinned-jdk action; actionlint, in the Workflow check.
   - host: github.com
     kind: file
     mechanism: pinned_fetch
     reason: >-
       porelo-machines holds the GraalVM's pin, and porelo-buildtools' own Publish job copies the GraalVM and the same
-      shfmt to porelo-files.
+      shfmt to porelo-files. actionlint has GitHub's cache alone, by its pin.
+    pins:
+      - file: .github/pins/actionlint
 
   # The checkout, the actions, and delete-runs.yml, a manual workflow that calls GitHub's API through gh.
   - host: github.com
