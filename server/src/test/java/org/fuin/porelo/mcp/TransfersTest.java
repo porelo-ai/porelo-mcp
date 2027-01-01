@@ -498,12 +498,12 @@ class TransfersTest {
         }
 
         @Override
-        public String openApi() {
+        public String openApi(Cancellation cancellation) {
             throw new UnsupportedOperationException("no description is asked");
         }
 
         @Override
-        public Answer call(Request request) {
+        public Answer call(Request request, Cancellation cancellation) {
             throw new UnsupportedOperationException("only files go here");
         }
 

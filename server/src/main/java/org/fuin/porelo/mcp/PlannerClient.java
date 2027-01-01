@@ -62,6 +62,9 @@ final class PlannerClient implements Planner {
 
     private static final String REQUEST_KEY = "requestKey";
 
+    /** What a call cancelled before its request was sent ends with. */
+    static final String CANCELLED = "the call was cancelled before it was sent";
+
     private final Supplier<PlannerSockets> sockets;
 
     private final Connector connector;
@@ -206,10 +209,12 @@ final class PlannerClient implements Planner {
          *
          * @param request What is signed.
          * @param run The planner's run its eighth field binds.
+         * @param cancellation Ends the signing when cancelled.
          * @return The headers, by name.
          * @throws Planner.Unavailable When the request cannot be signed.
          */
-        Map<String, String> sign(PlannerSignature.Request request, byte[] run);
+        Map<String, String> sign(
+                PlannerSignature.Request request, byte[] run, Cancellation cancellation);
     }
 
     /**
@@ -319,8 +324,8 @@ final class PlannerClient implements Planner {
     }
 
     @Override
-    public String openApi() {
-        final Planner.Answer answer = call(new Request("GET", "/openapi", null));
+    public String openApi(Cancellation cancellation) {
+        final Planner.Answer answer = call(new Request("GET", "/openapi", null), cancellation);
         if (answer.status() != 200) {
             final String body = answer.body();
             throw new Unavailable(
@@ -335,7 +340,7 @@ final class PlannerClient implements Planner {
     }
 
     @Override
-    public Planner.Answer call(Request request) {
+    public Planner.Answer call(Request request, Cancellation cancellation) {
         final byte @Nullable [] body = request.body() == null ? null : body(request);
         return exchanged(
                 request,
@@ -347,7 +352,8 @@ final class PlannerClient implements Planner {
                                 socket.call(
                                         new PlainRequest(
                                                 sent.method(), sent.target(), sent.headers(), body),
-                                        limits)));
+                                        limits)),
+                cancellation);
     }
 
     @Override
@@ -365,7 +371,8 @@ final class PlannerClient implements Planner {
                         "application/octet-stream",
                         limits.services(WRITE),
                         (socket, sent, limits) ->
-                                socket.upload(sent, length, content, limits, cancellation)));
+                                socket.upload(sent, length, content, limits, cancellation)),
+                cancellation);
     }
 
     @Override
@@ -377,7 +384,8 @@ final class PlannerClient implements Planner {
                         null,
                         limits.services(WRITE),
                         (socket, sent, limits) ->
-                                socket.download(sent, most, sink, limits, cancellation)));
+                                socket.download(sent, most, sink, limits, cancellation)),
+                cancellation);
     }
 
     /** What an answer's headers say of the file it holds. */
@@ -413,7 +421,7 @@ final class PlannerClient implements Planner {
     }
 
     /** One request and its answer, signed and at most once repeated for a task. */
-    private Planner.Answer exchanged(Request request, Sending sending) {
+    private Planner.Answer exchanged(Request request, Sending sending, Cancellation cancellation) {
         method(request.method());
         target(request.target());
         final Signer signing = signer;
@@ -428,7 +436,8 @@ final class PlannerClient implements Planner {
         }
         final Socket tasks = connector.at(found().tasks());
         final byte[] run = run(tasks);
-        final PlainAnswer answer = send(tasks, request, signed(signing, request, run), sending);
+        final PlainAnswer answer =
+                send(tasks, request, signed(signing, request, run, cancellation), sending);
         if (answer.status() != 401) {
             return answered(answer);
         }
@@ -439,7 +448,8 @@ final class PlannerClient implements Planner {
         if (Arrays.equals(run, again)) {
             throw refusedSigned();
         }
-        final PlainAnswer retried = send(anew, request, signed(signing, request, again), sending);
+        final PlainAnswer retried =
+                send(anew, request, signed(signing, request, again, cancellation), sending);
         if (retried.status() == 401) {
             throw refusedSigned();
         }
@@ -461,8 +471,13 @@ final class PlannerClient implements Planner {
         }
     }
 
-    /** The headers that sign a task's request over a run, its time and nonce fresh. */
-    private List<Header> signed(Signer signing, Request request, byte[] run) {
+    /**
+     * The headers that sign a task's request over a run, its time and nonce fresh; none once the
+     * call was cancelled, so that nothing is sent for it.
+     */
+    private List<Header> signed(
+            Signer signing, Request request, byte[] run, Cancellation cancellation) {
+        unlessCancelled(cancellation);
         final byte[] nonce = new byte[PlannerSignature.NONCE];
         random.nextBytes(nonce);
         final Map<String, String> headers =
@@ -475,10 +490,19 @@ final class PlannerClient implements Planner {
                                 body(request),
                                 clock.instant().getEpochSecond(),
                                 nonce),
-                        run);
+                        run,
+                        cancellation);
+        // A cancel can come when the signature is there already and its connection closed.
+        unlessCancelled(cancellation);
         final List<Header> list = new ArrayList<>();
         headers.forEach((name, value) -> list.add(new Header(name, value)));
         return list;
+    }
+
+    private static void unlessCancelled(Cancellation cancellation) {
+        if (cancellation.cancelled()) {
+            throw new CallFailed(CANCELLED);
+        }
     }
 
     /** The planner's run; nothing of the call has been sent when it fails. */

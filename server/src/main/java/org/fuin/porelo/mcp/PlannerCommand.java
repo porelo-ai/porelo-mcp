@@ -45,7 +45,8 @@ final class PlannerCommand {
                     throw new CallFailed("the planner offers no tools");
                 };
         try {
-            final OpenApiTools.Description description = OpenApiTools.of(client.openApi());
+            final OpenApiTools.Description description =
+                    OpenApiTools.of(client.openApi(new Cancellation()));
             tools = description.tools();
             refusals = description.refusals();
             daemon =

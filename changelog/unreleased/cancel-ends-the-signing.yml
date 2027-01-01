@@ -1,0 +1,2 @@
+title: 'A cancel of a task''s call ends the signing of its planner request too: the connection that waits for porelod''s SignFor is closed at once, and the request is not sent to the planner, even when the cancel comes just after the signature.'
+type: fixed

@@ -13,6 +13,9 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 import org.assertj.core.api.InstanceOfAssertFactories;
 import org.fuin.porelo.contracts.base.Json;
@@ -1001,7 +1004,8 @@ class TaskPlannerTest {
         assertThat((String) error.get("message"))
                 .as("says who did not answer")
                 .contains("NOT_SIGNED")
-                .contains("porelod did not answer within 3 seconds");
+                .contains("porelod did not answer within 3 seconds")
+                .contains(TaskSigner.NAME);
         assertThat(planner.callers).as("no request reaches the planner").isEmpty();
     }
 
@@ -1428,7 +1432,8 @@ class TaskPlannerTest {
                         this::sockets,
                         "porelo-walk357_coord",
                         LimitFactors.DEFAULT);
-        Tool tool = java.util.Objects.requireNonNull(tools.tool("setStoryText"));
+        Tool tool =
+                java.util.Objects.requireNonNull(tools.tool("setStoryText", new Cancellation()));
         Map<String, Object> arguments = Map.of("story", "story-a", "body", Map.of());
 
         org.assertj.core.api.Assertions.assertThatThrownBy(
@@ -1446,6 +1451,193 @@ class TaskPlannerTest {
         assertThat(planner.seen)
                 .as("the write never reaches the planner")
                 .noneMatch(seen -> seen.contains("/projects/"));
+    }
+
+    // Harm: a signing nobody waits for any more holding the daemon until its limit, or the request
+    // the agent took back sent to the planner all the same.
+    @ParameterizedTest
+    @ValueSource(strings = {"getStory", "plantedGive"})
+    @org.junit.jupiter.api.Timeout(60)
+    void aCallCancelledWhileItIsSignedClosesTheSigningAndIsNeverSent(String operation)
+            throws Exception {
+        boolean file = operation.equals("plantedGive");
+        if (file) {
+            planner.openApi = OpenApiToolsTest.withFiles();
+        }
+        java.util.concurrent.atomic.AtomicInteger signings =
+                new java.util.concurrent.atomic.AtomicInteger();
+        CountDownLatch asked = new CountDownLatch(1);
+        CountDownLatch gone = new CountDownLatch(1);
+        StandInDaemon.Method signing = keys.signFor();
+        TaskTools tools =
+                toolbox(
+                        StandInDaemon.signing(),
+                        Map.of(
+                                "SignFor",
+                                (parameters, replies) -> {
+                                    if (signings.incrementAndGet() == 1) {
+                                        // The description's own request.
+                                        signing.call(parameters, replies);
+                                        return;
+                                    }
+                                    asked.countDown();
+                                    replies.awaitGone();
+                                    gone.countDown();
+                                },
+                                PlannerGrant.NAME,
+                                StandInDaemon.granting(name -> true)),
+                        this::sockets,
+                        "porelo-walk357_coord",
+                        LimitFactors.DEFAULT);
+        Tool tool = java.util.Objects.requireNonNull(tools.tool(operation, new Cancellation()));
+        Map<String, Object> arguments = file ? Map.of() : Map.of("story", "story-a");
+        Cancellation cancellation = new Cancellation();
+        CompletableFuture<Throwable> ended = new CompletableFuture<>();
+        Thread.ofVirtual()
+                .start(
+                        () -> {
+                            try {
+                                tools.daemon(tool).call(tool.method(), arguments, cancellation);
+                                ended.completeExceptionally(new AssertionError("answered"));
+                            } catch (RuntimeException ex) {
+                                ended.complete(ex);
+                            }
+                        });
+        assertThat(asked.await(10, TimeUnit.SECONDS)).as("the signing was asked").isTrue();
+
+        cancellation.cancel();
+
+        assertThat(gone.await(5, TimeUnit.SECONDS))
+                .as("the signing's connection closed long before its 30 seconds")
+                .isTrue();
+        assertThat(ended.get(5, TimeUnit.SECONDS))
+                .as("the call ended by the cancel")
+                .isInstanceOf(CallFailed.class);
+        assertThat(planner.seen)
+                .as("the call never reaches the planner")
+                .noneMatch(seen -> seen.contains("/projects/"));
+    }
+
+    // Harm: an agent's first call of a planner tool, taken back while the planner's description is
+    // signed for, holding the daemon until the limit.
+    @Test
+    @org.junit.jupiter.api.Timeout(60)
+    void aFirstCallCancelledWhileTheDescriptionIsSignedForClosesTheSigning() throws Exception {
+        CountDownLatch asked = new CountDownLatch(1);
+        CountDownLatch gone = new CountDownLatch(1);
+        McpSession session =
+                session(
+                        Map.of(
+                                "SignFor",
+                                (parameters, replies) -> {
+                                    asked.countDown();
+                                    replies.awaitGone();
+                                    gone.countDown();
+                                }));
+        Streams streams =
+                new Streams(
+                        message -> true,
+                        new Streams.Registry(),
+                        false,
+                        () -> {},
+                        () -> {},
+                        cancellation -> () -> {});
+        CompletableFuture<String> answered =
+                CompletableFuture.supplyAsync(
+                        () ->
+                                session.handle(
+                                        call(5, "getStory", Map.of("story", "story-a")), streams));
+        assertThat(asked.await(10, TimeUnit.SECONDS)).as("the signing was asked").isTrue();
+
+        session.handle(
+                "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":"
+                        + "{\"requestId\":5}}",
+                streams);
+
+        assertThat(gone.await(5, TimeUnit.SECONDS))
+                .as("the signing's connection closed long before its 30 seconds")
+                .isTrue();
+        assertThat(error(answered.get(5, TimeUnit.SECONDS)).get("message"))
+                .as("the call ended by the cancel")
+                .asString()
+                .contains("NOT_SIGNED");
+        assertThat(planner.callers).as("no request reaches the planner").isEmpty();
+        assertThat(errors.toString(StandardCharsets.UTF_8))
+                .as("a cancel is no fault of the planner's to name")
+                .isEmpty();
+    }
+
+    // Harm: a call the agent took back signed and sent all the same, since its cancel came between
+    // the finding of its tool and its run.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    @org.junit.jupiter.api.Timeout(60)
+    void aCallCancelledOnceItsToolIsFoundIsNeverSent(boolean streamed) throws Exception {
+        McpSession session = session(Map.of("SignFor", keys.signFor()));
+        java.util.concurrent.atomic.AtomicReference<Streams> shared =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        String cancel =
+                "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":"
+                        + "{\"requestId\":5}}";
+        java.util.concurrent.atomic.AtomicInteger watches =
+                new java.util.concurrent.atomic.AtomicInteger();
+        Streams streams =
+                new Streams(
+                        message -> true,
+                        new Streams.Registry(),
+                        streamed,
+                        () -> {},
+                        () -> {},
+                        cancellation ->
+                                () -> {
+                                    if (watches.incrementAndGet() == 1) {
+                                        // The tool is found, its place not given back yet.
+                                        session.handle(cancel, shared.get());
+                                    }
+                                });
+        shared.set(streams);
+
+        session.handle(
+                ContractToolsTest.request(
+                        5,
+                        "tools/call",
+                        Map.of(
+                                "name",
+                                "getStory",
+                                "arguments",
+                                Map.of("story", "story-a"),
+                                "_meta",
+                                streamed ? Map.of("progressToken", "p") : Map.of())),
+                streams);
+        streams.awaitAll();
+
+        assertThat(watches).as("the cancel came").hasPositiveValue();
+        assertThat(planner.seen)
+                .as("the description was read, and the call never reaches the planner")
+                .isNotEmpty()
+                .noneMatch(seen -> seen.contains("/projects/"));
+    }
+
+    // Harm: a first call again waiting out a signing nobody can end, since the planner's
+    // description was dropped just as its tool was looked up.
+    @Test
+    void aPlannersToolIsLookedUpSoThatItCanBeEndedEvenOnceItsDescriptionIsRead() throws Exception {
+        TaskTools tools =
+                toolbox(
+                        StandInDaemon.signing(),
+                        Map.of(
+                                "SignFor",
+                                keys.signFor(),
+                                PlannerGrant.NAME,
+                                StandInDaemon.granting(name -> true)),
+                        this::sockets,
+                        "porelo-walk357_coord",
+                        LimitFactors.DEFAULT);
+
+        assertThat(tools.tool("getStory", new Cancellation())).as("the tool, read").isNotNull();
+
+        assertThat(tools.reads("getStory")).as("may be read again at any time").isTrue();
+        assertThat(tools.reads("Start")).as("a daemon's tool is always there").isFalse();
     }
 
     // Harm: a call signed and sent on an answer that a newer one took back while it waited.

@@ -626,7 +626,7 @@ class PlannerDaemonTest {
         private @Nullable Unavailable failure;
 
         @Override
-        public String openApi() {
+        public String openApi(Cancellation cancellation) {
             throw new UnsupportedOperationException("The description is supplied separately");
         }
 
@@ -642,7 +642,7 @@ class PlannerDaemonTest {
         }
 
         @Override
-        public Answer call(Request request) {
+        public Answer call(Request request, Cancellation cancellation) {
             // What goes out; the template beside it is for the record alone.
             requests.add(new Request(request.method(), request.target(), request.body()));
             templates.add(request.template());

@@ -74,7 +74,10 @@ final class PlannerDaemon implements Daemon {
         return call(method, parameters, new Cancellation());
     }
 
-    /** As {@link #call(String, Map)}; a cancel ends the transfer of a file. */
+    /**
+     * As {@link #call(String, Map)}; a cancel ends the signing of a task's request and a file's
+     * transfer.
+     */
     @Override
     public Map<String, Object> call(
             String method, Map<String, Object> parameters, Cancellation cancellation) {
@@ -97,7 +100,7 @@ final class PlannerDaemon implements Daemon {
                 }
                 answer = fetched.answer();
             } else {
-                answer = planner.call(request);
+                answer = planner.call(request, cancellation);
             }
         } catch (Planner.Unavailable ex) {
             throw new CallFailed(ex.reason() + ": " + ex.getMessage(), ex);

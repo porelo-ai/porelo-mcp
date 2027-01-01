@@ -29,6 +29,7 @@ import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * porelo-mcp reaches the planner over its sockets: the person's calls on {@code planner.sock},
@@ -125,7 +126,9 @@ class PlannerClientTest {
         planner.answers.add(answer(409, "{\"title\":\"RunChanged\"}"));
 
         final Planner.Answer answer =
-                person().call(new Planner.Request("POST", "/projects/p/moves?x=1", "{\"a\":1}"));
+                person().call(
+                                new Planner.Request("POST", "/projects/p/moves?x=1", "{\"a\":1}"),
+                                new Cancellation());
 
         assertThat(answer.status()).as("the refusal's status").isEqualTo(409);
         assertThat(answer.body()).as("the refusal's body").isEqualTo("{\"title\":\"RunChanged\"}");
@@ -145,8 +148,8 @@ class PlannerClientTest {
         tasks.answers.add(answer(200, "{\"ok\":true}"));
         final PlannerClient client = task(signing());
 
-        client.call(new Planner.Request("GET", "/projects/p", null));
-        client.call(new Planner.Request("GET", "/projects/p", null));
+        client.call(new Planner.Request("GET", "/projects/p", null), new Cancellation());
+        client.call(new Planner.Request("GET", "/projects/p", null), new Cancellation());
 
         assertThat(seen)
                 .as("each call reads the run, then sends signed, all on tasks.sock")
@@ -166,7 +169,7 @@ class PlannerClientTest {
         tasks.runs.add(RUN);
         final PlannerClient client =
                 task(
-                        (request, run) -> {
+                        (request, run, cancellation) -> {
                             throw new Planner.Unavailable(
                                     Planner.Reason.NOT_SIGNED, "refused", null);
                         });
@@ -188,7 +191,8 @@ class PlannerClientTest {
         tasks.answers.add(answer(200, "{\"ok\":true}"));
 
         final Planner.Answer answer =
-                task(signing()).call(new Planner.Request("GET", "/projects/p", null));
+                task(signing())
+                        .call(new Planner.Request("GET", "/projects/p", null), new Cancellation());
 
         assertThat(answer.status()).as("the second planner's answer").isEqualTo(200);
         assertThat(signedOver).as("signed over each run").containsExactly(RUN, OTHER_RUN);
@@ -247,25 +251,72 @@ class PlannerClientTest {
     void aRefusalsRetryAfterIsKeptOnlyAsPlainSecondsUpToAnHour() {
         for (final String wait : List.of("1", "3600")) {
             planner.answers.add(answer(503, "{\"title\":\"VerifierBusy\"}", "Retry-After", wait));
-            assertThat(person().call(new Planner.Request("GET", "/p", null)).retryAfter())
+            assertThat(
+                            person().call(
+                                            new Planner.Request("GET", "/p", null),
+                                            new Cancellation())
+                                    .retryAfter())
                     .as("Retry-After " + wait)
                     .isEqualTo(Integer.valueOf(wait));
         }
         planner.answers.add(answer(503, "{}"));
-        assertThat(person().call(new Planner.Request("GET", "/p", null)).retryAfter())
+        assertThat(
+                        person().call(new Planner.Request("GET", "/p", null), new Cancellation())
+                                .retryAfter())
                 .as("no Retry-After")
                 .isNull();
         planner.answers.add(answer(503, "{}", "Retry-After", "0"));
-        assertThat(person().call(new Planner.Request("GET", "/p", null)).retryAfter())
+        assertThat(
+                        person().call(new Planner.Request("GET", "/p", null), new Cancellation())
+                                .retryAfter())
                 .as("Retry-After 0")
                 .isZero();
         for (final String wait :
                 List.of("3601", "-1", "1.5", "", "00002", "Wed, 21 Oct 2015 07:28:00 GMT")) {
             planner.answers.add(answer(503, "{}", "Retry-After", wait));
-            assertThat(person().call(new Planner.Request("GET", "/p", null)).retryAfter())
+            assertThat(
+                            person().call(
+                                            new Planner.Request("GET", "/p", null),
+                                            new Cancellation())
+                                    .retryAfter())
                     .as("Retry-After " + wait)
                     .isNull();
         }
+    }
+
+    // Harm: a write the agent took back carried out all the same, since its cancel came once the
+    // signature was there, the first one or that of the resend.
+    @ParameterizedTest
+    @ValueSource(ints = {1, 2})
+    void aCallCancelledOnceItsSignatureIsThereIsNotSent(int cancelledAt) {
+        tasks.runs.add(RUN);
+        tasks.runs.add(OTHER_RUN);
+        tasks.answers.add(answer(401, ""));
+        tasks.answers.add(answer(200, "{}"));
+        final Cancellation cancellation = new Cancellation();
+        final PlannerClient.Signer signing = signing();
+        final PlannerClient client =
+                task(
+                        (request, run, given) -> {
+                            final Map<String, String> headers = signing.sign(request, run, given);
+                            if (signedRequests.size() == cancelledAt) {
+                                cancellation.cancel();
+                            }
+                            return headers;
+                        });
+
+        final CallFailed failed =
+                catchThrowableOfType(
+                        CallFailed.class,
+                        () ->
+                                client.call(
+                                        new Planner.Request("POST", "/p/changes", "{}"),
+                                        cancellation));
+
+        assertThat(failed).as("the call ends").hasMessageContaining("cancelled");
+        assertThat(seen.stream().filter(each -> each.contains("/p/changes")))
+                .as("what was sent before the cancel, and nothing after")
+                .hasSize(cancelledAt - 1);
     }
 
     // Harm: a resent request that repeats its nonce refused as a replay, or one signed over a body
@@ -277,7 +328,8 @@ class PlannerClientTest {
         tasks.answers.add(answer(401, ""));
         tasks.answers.add(answer(200, "{}"));
 
-        task(signing()).call(new Planner.Request("POST", "/p/changes", "{\"a\":1}"));
+        task(signing())
+                .call(new Planner.Request("POST", "/p/changes", "{\"a\":1}"), new Cancellation());
 
         assertThat(signedRequests).hasSize(2);
         assertThat(signedRequests.get(0).nonce())
@@ -316,7 +368,7 @@ class PlannerClientTest {
                         CLOCK,
                         signing());
 
-        client.call(new Planner.Request("GET", "/p", null));
+        client.call(new Planner.Request("GET", "/p", null), new Cancellation());
 
         assertThat(found[0]).as("found for the call and again for its resend").isEqualTo(2);
     }
@@ -345,7 +397,7 @@ class PlannerClientTest {
                         CLOCK,
                         signing());
 
-        client.call(new Planner.Request("POST", "/p/changes", "{}"));
+        client.call(new Planner.Request("POST", "/p/changes", "{}"), new Cancellation());
 
         assertThat(tasks.deadlines).containsExactly(Duration.ofSeconds(3), Duration.ofSeconds(60));
     }
@@ -387,7 +439,10 @@ class PlannerClientTest {
             assertThat(
                             catchThrowableOfType(
                                     IllegalArgumentException.class,
-                                    () -> person().call(new Planner.Request(method, "/p", null))))
+                                    () ->
+                                            person().call(
+                                                            new Planner.Request(method, "/p", null),
+                                                            new Cancellation())))
                     .as(method)
                     .isNotNull();
         }
@@ -494,8 +549,8 @@ class PlannerClientTest {
                         CLOCK,
                         null);
 
-        client.call(new Planner.Request("GET", "/p", null));
-        client.call(new Planner.Request("GET", "/p", null));
+        client.call(new Planner.Request("GET", "/p", null), new Cancellation());
+        client.call(new Planner.Request("GET", "/p", null), new Cancellation());
 
         assertThat(found[0]).isEqualTo(2);
     }
@@ -513,8 +568,8 @@ class PlannerClientTest {
         planner.answers.add(answer(200, "{}"));
         planner.answers.add(answer(200, "{}"));
 
-        client.call(new Planner.Request("POST", "/p/changes", "{}"));
-        client.call(new Planner.Request("GET", "/p", null));
+        client.call(new Planner.Request("POST", "/p/changes", "{}"), new Cancellation());
+        client.call(new Planner.Request("GET", "/p", null), new Cancellation());
 
         assertThat(planner.deadlines)
                 .containsExactly(Duration.ofSeconds(60), Duration.ofSeconds(3));
@@ -528,7 +583,11 @@ class PlannerClientTest {
             assertThat(
                             catchThrowableOfType(
                                     IllegalArgumentException.class,
-                                    () -> person().call(new Planner.Request("GET", target, null))))
+                                    () ->
+                                            person().call(
+                                                            new Planner.Request(
+                                                                    "GET", target, null),
+                                                            new Cancellation())))
                     .as(target)
                     .isNotNull();
         }
@@ -541,7 +600,8 @@ class PlannerClientTest {
         planner.answers.add(answer(404, "not here"));
 
         final Planner.Unavailable failed =
-                catchThrowableOfType(Planner.Unavailable.class, () -> person().openApi());
+                catchThrowableOfType(
+                        Planner.Unavailable.class, () -> person().openApi(new Cancellation()));
 
         assertThat(failed.reason()).isEqualTo(Planner.Reason.NO_DESCRIPTION);
     }
@@ -566,7 +626,7 @@ class PlannerClientTest {
 
     /** Signs as porelod would, keeping the run each signature binds. */
     private PlannerClient.Signer signing() {
-        return (request, run) -> {
+        return (request, run, cancellation) -> {
             assertThat(request.host()).as("the signed Host").isEqualTo("localhost");
             signedOver.add(run.clone());
             signedRequests.add(request);
@@ -586,7 +646,8 @@ class PlannerClientTest {
 
     private static Planner.Unavailable unavailable(PlannerClient client, Planner.Request request) {
         final Planner.Unavailable failed =
-                catchThrowableOfType(Planner.Unavailable.class, () -> client.call(request));
+                catchThrowableOfType(
+                        Planner.Unavailable.class, () -> client.call(request, new Cancellation()));
         assertThat(failed).as("the call fails").isNotNull();
         return failed;
     }

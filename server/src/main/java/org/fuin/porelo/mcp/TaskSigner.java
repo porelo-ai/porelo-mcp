@@ -84,7 +84,8 @@ final class TaskSigner implements PlannerClient.Signer {
     }
 
     @Override
-    public Map<String, String> sign(PlannerSignature.Request request, byte[] run) {
+    public Map<String, String> sign(
+            PlannerSignature.Request request, byte[] run, Cancellation cancellation) {
         final byte[] bytes = PlannerSignature.taskRequestBytes(request, run);
         final Map<String, Object> reply;
         try {
@@ -95,7 +96,8 @@ final class TaskSigner implements PlannerClient.Signer {
                                     "service",
                                     SERVICE,
                                     "bytes",
-                                    Base64.getEncoder().encodeToString(bytes)));
+                                    Base64.getEncoder().encodeToString(bytes)),
+                            cancellation);
         } catch (CallFailed ex) {
             final String refusal = ex.refusal();
             throw new Planner.Unavailable(

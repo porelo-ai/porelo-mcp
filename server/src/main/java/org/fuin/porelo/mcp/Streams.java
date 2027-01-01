@@ -219,14 +219,29 @@ final class Streams implements AutoCloseable {
                     ? null
                     : refused.get();
         }
+        return within(id, body, refused);
+    }
+
+    /**
+     * Runs a part of a call on this thread so that its client can still end it, under the same
+     * bound and ids as the streams; the client is watched where the transport can.
+     *
+     * @param id The request's id, which a cancel names.
+     * @param body The part, given what cancels it.
+     * @param refused What is given when as many calls run already or one runs under the same id.
+     * @return What the part gave.
+     */
+    <T> T within(Object id, Function<Cancellation, T> body, Supplier<T> refused) {
         final String key = key(id);
         final Cancellation cancellation = new Cancellation();
         if (!registry.reserve(key, cancellation)) {
             return refused.get();
         }
-        cancellation.onCancel(onCancel);
-        try (Watching watching = watch.watch(cancellation)) {
-            return body.apply(cancellation);
+        try {
+            cancellation.onCancel(onCancel);
+            try (Watching watching = watch == null ? () -> {} : watch.watch(cancellation)) {
+                return body.apply(cancellation);
+            }
         } finally {
             registry.release(key, cancellation);
         }

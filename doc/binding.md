@@ -282,6 +282,8 @@ a client can tell which build it talks to.
     every stream but waits for the answers of the calls answered once.
   - A cancelled call of `porelo-mcp planner` gets no answer, while its request to the planner runs on within the
     planner request's own limit, except the transfer of a [file](#files), which ends.
+  - A task's call is cancelled also while its request to the planner is
+    [signed for](#the-planner-on-a-tasks-socket).
 - A stream that sends only on a change, such as `Watch`, ends only when the client sends `notifications/cancelled` for
   its request. `porelo-mcp` then closes that daemon connection and sends no answer, as MCP has it. What the stream sent
   is in its progress notifications.
@@ -462,6 +464,9 @@ never a tool, and the tool answers `/porelo/files/<name>`.
     list, and bytes without the label `porelo-service-planner-task-request-1`; it signs in the namespace
     `porelo-service-planner` with the task's key and certificate, and answers the armored SSHSIG, which carries the
     certificate, and the principal `task:<project>:<task>`.
+  - `SignFor` is asked for at most 30 seconds times `services`; without an answer the call ends as `NOT_SIGNED`, naming
+    it. A cancel of the agent's call closes the `SignFor` connection at once, also while a first call reads the
+    planner's description, and the call's request is not sent to the planner. A request already sent runs on.
   - The request carries `Porelo-Task-Signature: porelo-service-planner-task-request-1;t=<time>;n=<nonce>;s=<SSHSIG>`,
     nonce and SSHSIG blob in base64url without padding.
   - A principal outside Porelo's project and task name forms, or of a task other than the one served, as

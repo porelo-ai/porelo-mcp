@@ -15,20 +15,25 @@ interface Planner {
     /**
      * The planner's OpenAPI description, as {@code GET /openapi} answers it.
      *
+     * @param cancellation Ends the signing of a task's request when cancelled.
      * @return The answer's body, a JSON text.
      * @throws Unavailable When the planner cannot be reached or answers the description with a
      *     status other than 200.
+     * @throws CallFailed When it was cancelled before the request was sent.
      */
-    String openApi();
+    String openApi(Cancellation cancellation);
 
     /**
      * Sends one request and returns the planner's answer, whatever its status.
      *
      * @param request The request.
+     * @param cancellation Ends the signing of a task's request when cancelled, and nothing is sent
+     *     then; a request already sent runs on.
      * @return The planner's answer.
      * @throws Unavailable When the planner cannot be reached or gives no answer.
+     * @throws CallFailed When it was cancelled before the request was sent.
      */
-    Answer call(Request request);
+    Answer call(Request request, Cancellation cancellation);
 
     /**
      * Sends a file as a request's body, read as it is sent, and returns the planner's answer,

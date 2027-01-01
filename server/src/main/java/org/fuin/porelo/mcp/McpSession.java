@@ -348,8 +348,24 @@ public final class McpSession {
             return error(id, INVALID_PARAMS, "tools/call names no tool");
         }
         final @Nullable Tool tool;
+        // A cancel that comes when the tool is found already still ends the call.
+        final Cancellation finding;
         try {
-            tool = toolbox.tool(name);
+            if (streams != null && toolbox.reads(name)) {
+                final Found found =
+                        streams.within(
+                                id,
+                                cancellation -> found(name, cancellation),
+                                () -> new Found(null, new Cancellation(), true));
+                if (found.busy()) {
+                    return busy(id, arrived, null);
+                }
+                tool = found.tool();
+                finding = found.cancellation();
+            } else {
+                finding = new Cancellation();
+                tool = toolbox.tool(name, finding);
+            }
         } catch (CallFailed ex) {
             arrived.refused(null, ErrorNames.of(ex, toolbox.refusals()));
             return error(id, INTERNAL_ERROR, String.valueOf(ex.getMessage()));
@@ -377,6 +393,7 @@ public final class McpSession {
                     streams.start(
                             id,
                             cancellation -> {
+                                finding.onCancel(cancellation::cancel);
                                 final String answer =
                                         recorded(
                                                 arrived,
@@ -400,10 +417,30 @@ public final class McpSession {
         if (streams != null) {
             return streams.once(
                     id,
-                    cancellation -> answered(id, tool, given, cancellation, modern, arrived),
+                    cancellation -> {
+                        finding.onCancel(cancellation::cancel);
+                        return answered(id, tool, given, cancellation, modern, arrived);
+                    },
                     () -> busy(id, arrived, tool));
         }
         return answered(id, tool, given, new Cancellation(), modern, arrived);
+    }
+
+    /**
+     * What was found under a name.
+     *
+     * @param tool Its tool, if any.
+     * @param cancellation What a cancel during the finding cancels.
+     * @param busy Whether nothing was looked for, since as many calls run already as may.
+     */
+    private record Found(@Nullable Tool tool, Cancellation cancellation, boolean busy) {}
+
+    private Found found(String name, Cancellation cancellation) {
+        final @Nullable Tool tool = toolbox.tool(name, cancellation);
+        if (cancellation.cancelled()) {
+            throw new CallFailed(PlannerClient.CANCELLED);
+        }
+        return new Found(tool, cancellation, false);
     }
 
     /** Runs a call inside its span, which ends with the call or with its cancel. */
@@ -454,7 +491,7 @@ public final class McpSession {
         return result(id, toolResult(reply, false, modern, toolbox.runResults(tool)));
     }
 
-    private static String busy(Object id, Tracing.Arrived arrived, Tool tool) {
+    private static String busy(Object id, Tracing.Arrived arrived, @Nullable Tool tool) {
         arrived.refused(tool, String.valueOf(INVALID_REQUEST));
         return error(
                 id,

@@ -112,7 +112,7 @@ final class TaskTools implements Toolbox {
     public List<Tool> tools() {
         final List<Tool> tools = new ArrayList<>(daemonTools.values());
         try {
-            tools.addAll(offered());
+            tools.addAll(offered(new Cancellation()));
         } catch (Planner.Unavailable | IllegalArgumentException ex) {
             // Named on standard error already; the agent learns it from the status tool.
             tools.add(statusTool(why(ex)));
@@ -121,7 +121,13 @@ final class TaskTools implements Toolbox {
     }
 
     @Override
-    public @Nullable Tool tool(String name) {
+    public boolean reads(String name) {
+        // Not asked of what is loaded: another call can drop that before the tool is found.
+        return !daemonTools.containsKey(name) && !name.equals(STATUS);
+    }
+
+    @Override
+    public @Nullable Tool tool(String name, Cancellation cancellation) {
         final Tool own = daemonTools.get(name);
         if (own != null) {
             return own;
@@ -131,7 +137,7 @@ final class TaskTools implements Toolbox {
         }
         final Loaded planned;
         try {
-            planned = load();
+            planned = load(cancellation);
         } catch (Planner.Unavailable ex) {
             throw new CallFailed(ex.reason() + ": " + ex.getMessage(), ex);
         } catch (IllegalArgumentException ex) {
@@ -147,12 +153,16 @@ final class TaskTools implements Toolbox {
         }
         if (tool.name().equals(STATUS)) {
             // Read again at each call, so a planner started meanwhile is offered at once.
-            return (method, parameters) -> {
-                try {
-                    offered();
-                    return Map.of("offered", true);
-                } catch (Planner.Unavailable | IllegalArgumentException ex) {
-                    return why(ex);
+            return new Cancellable() {
+                @Override
+                public Map<String, Object> call(
+                        String method, Map<String, Object> parameters, Cancellation cancellation) {
+                    try {
+                        offered(cancellation);
+                        return Map.of("offered", true);
+                    } catch (Planner.Unavailable | IllegalArgumentException ex) {
+                        return why(ex);
+                    }
                 }
             };
         }
@@ -165,7 +175,7 @@ final class TaskTools implements Toolbox {
             @Override
             public Map<String, Object> call(
                     String method, Map<String, Object> parameters, Cancellation cancellation) {
-                final Tool again = tool(tool.name());
+                final Tool again = tool(tool.name(), cancellation);
                 if (again == null) {
                     throw new CallFailed("the planner no longer offers " + tool.name());
                 }
@@ -195,8 +205,8 @@ final class TaskTools implements Toolbox {
     }
 
     /** The planner's tools the grant allows now, asked anew. */
-    private List<Tool> offered() {
-        final Loaded read = load();
+    private List<Tool> offered(Cancellation cancellation) {
+        final Loaded read = load(cancellation);
         final Set<String> names = ask(read);
         if (names.isEmpty()) {
             final String why = "the task's grant allows no operation of the planner";
@@ -267,7 +277,7 @@ final class TaskTools implements Toolbox {
     }
 
     /** The planner's operations, read once they can be, by one look at a time. */
-    private Loaded load() {
+    private Loaded load(Cancellation cancellation) {
         final Loaded known = loaded;
         if (known != null) {
             return known;
@@ -278,7 +288,7 @@ final class TaskTools implements Toolbox {
         }
         try {
             final OpenApiTools.Description description =
-                    OpenApiTools.of(planner.openApi()).fixing(PlannerDaemon.PROJECT);
+                    OpenApiTools.of(planner.openApi(cancellation)).fixing(PlannerDaemon.PROJECT);
             final Map<String, Tool> tools = new LinkedHashMap<>();
             for (final Tool tool : description.tools()) {
                 if (tool.name().equals(STATUS)) {
@@ -307,7 +317,10 @@ final class TaskTools implements Toolbox {
             succeeded();
             return read;
         } catch (Planner.Unavailable ex) {
-            failed(ex.reason() + ": " + ex.getMessage(), ex.reason().name());
+            if (!cancellation.cancelled()) {
+                // One the agent took back says nothing about the planner.
+                failed(ex.reason() + ": " + ex.getMessage(), ex.reason().name());
+            }
             throw ex;
         } catch (IllegalArgumentException ex) {
             final String refused = "the planner's description is refused";
@@ -483,7 +496,7 @@ final class TaskTools implements Toolbox {
             }
             if (cancellation.cancelled()) {
                 // The question may have taken long; what was cancelled meanwhile is never sent.
-                throw new CallFailed("the call was cancelled before it was sent");
+                throw new CallFailed(PlannerClient.CANCELLED);
             }
             return read.daemon().call(method, parameters, cancellation);
         }
@@ -499,13 +512,13 @@ final class TaskTools implements Toolbox {
         }
 
         @Override
-        public String openApi() {
-            return planner.openApi();
+        public String openApi(Cancellation cancellation) {
+            return planner.openApi(cancellation);
         }
 
         @Override
-        public Answer call(Request request) {
-            return forgetting(() -> planner.call(request));
+        public Answer call(Request request, Cancellation cancellation) {
+            return forgetting(() -> planner.call(request, cancellation));
         }
 
         @Override
