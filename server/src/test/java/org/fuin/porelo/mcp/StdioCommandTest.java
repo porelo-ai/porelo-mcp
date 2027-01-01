@@ -236,14 +236,15 @@ class StdioCommandTest {
                                     Main.class.getName(),
                                     "tasks",
                                     "--daemon-socket",
-                                    daemon.socket().toString())
+                                    daemon.socket().toString(),
+                                    "--limits",
+                                    "services=0.1")
                             .redirectOutput(ProcessBuilder.Redirect.DISCARD)
                             .start();
             try {
-                // Ended by the 30 s bound; a start that hangs is ended here, so it fails, not
-                // hangs.
-                boolean ended = process.waitFor(60, TimeUnit.SECONDS);
-                assertThat(ended).as("the start ended within 60 s").isTrue();
+                // Ended by the 3 s bound; a start that hangs is ended here, so it fails, not hangs.
+                boolean ended = process.waitFor(20, TimeUnit.SECONDS);
+                assertThat(ended).as("the start ended within 20 s").isTrue();
                 String err =
                         new String(process.getErrorStream().readAllBytes(), StandardCharsets.UTF_8);
 
@@ -253,6 +254,7 @@ class StdioCommandTest {
                 assertThat(err)
                         .as("says which question went unanswered")
                         .contains("was not reached")
+                        .contains("porelod did not answer within 3 seconds")
                         .contains("McpMethods");
             } finally {
                 process.destroyForcibly();

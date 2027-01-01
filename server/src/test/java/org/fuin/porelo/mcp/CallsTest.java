@@ -8,6 +8,7 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import org.fuin.porelo.contracts.base.Json;
+import org.fuin.porelo.wire.LimitFactors;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -16,6 +17,9 @@ import org.junit.jupiter.api.io.TempDir;
  * came.
  */
 class CallsTest {
+
+    /** A tenth of every limit on the daemon, so a test never waits one out whole. */
+    private static final LimitFactors SHORT = LimitFactors.parse("services=0.1");
 
     @TempDir Path directory;
 
@@ -200,7 +204,7 @@ class CallsTest {
     // up waiting before the daemon's work was done; the agent then starts it again.
     @Test
     void aCallTheDaemonWorksOnLongerThanAQuestionMayTakeIsAnsweredWithItsReply() throws Exception {
-        final java.time.Duration works = SocketDaemon.ASK.plusSeconds(3);
+        final java.time.Duration works = SocketDaemon.ASK.dividedBy(10).plusSeconds(1);
         StandInDaemon.Method start =
                 (parameters, replies) -> {
                     try {
@@ -211,7 +215,7 @@ class CallsTest {
                     replies.last(Map.of("task", "t-2"));
                 };
         try (var daemon = standIn(Map.of("Start", start))) {
-            McpSession session = session(daemon);
+            McpSession session = session(daemon, SHORT);
 
             Map<?, ?> answer =
                     (Map<?, ?>) result(session.handle(call(3, "Start", Map.of("task", "t-2"))));
@@ -321,7 +325,11 @@ class CallsTest {
     }
 
     private static McpSession session(StandInDaemon daemon) throws Exception {
-        return new McpSession(tools(), daemon.reached(), "0");
+        return session(daemon, LimitFactors.DEFAULT);
+    }
+
+    private static McpSession session(StandInDaemon daemon, LimitFactors limits) throws Exception {
+        return new McpSession(tools(), daemon.reached(limits), "0");
     }
 
     private static List<Tool> tools() throws Exception {
